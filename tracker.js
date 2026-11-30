@@ -2308,8 +2308,8 @@ function updateKpis() {
 const fmtEur = (v) => (v == null || !isFinite(v)) ? '' : (v < 0 ? '−€' : '€') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 function renderNetWorth(portfolioTotal) {
   const bank = BOOT.bankTotalUsd ? BOOT.bankTotalUsd() : null;
-  const box = $('k-nw-box');
-  box.hidden = bank == null;
+  const box = $('k-nw-box'), cashBox = $('k-cash-box');
+  box.hidden = cashBox.hidden = bank == null;
   if (bank == null) return;
   const total = portfolioTotal + bank;
   const eurRate = BOOT.eurRate ? BOOT.eurRate() : null;
@@ -2318,6 +2318,11 @@ function renderNetWorth(portfolioTotal) {
   setText($('k-nw-sub'), [eurRate ? fmtEur(total / eurRate) : '', invested].filter(Boolean).join(' · '));
   setTitle(box, `Investimenti ${fmtUsd(portfolioTotal, 2)} a prezzi in tempo reale (CD e liquidità inclusi) + conti ${fmtUsd(bank, 2)}` +
     (eurRate ? `. Euro al cambio EURUSD ${eurRate.toFixed(4)}` : '') + (invested ? `. Quota investita: ${invested.replace(' investito', '')} del patrimonio` : ''));
+  // Liquidity = net worth minus the whole portfolio, i.e. the bank and manual accounts.
+  const cash = total - portfolioTotal;
+  setText($('k-cash'), fmtUsd(cash, 2));
+  setText($('k-cash-sub'), [eurRate ? fmtEur(cash / eurRate) : '', total > 0 ? `${(cash / total * 100).toFixed(1)}% del patrimonio` : ''].filter(Boolean).join(' · '));
+  setTitle(cashBox, `Patrimonio totale ${fmtUsd(total, 2)} − portafoglio ${fmtUsd(portfolioTotal, 2)} = conti ${fmtUsd(cash, 2)} (carte di credito al netto)`);
 }
 /** Closed positions relevant to the current view (all of them are broker lines). */
 function scopeClosed() {
