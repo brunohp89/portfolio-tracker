@@ -493,7 +493,9 @@ function renderWallet() {
       name.append(a.name);
       name.title = a.name + (a.originalName ? ` (nome originale: ${a.originalName})` : '') + (a.local ? ' (conto manuale, condiviso tra i dispositivi)' : a.source === 'plaid' ? ' (dalla banca via Plaid)' : a.bankSync ? ' (via Wallet)' : ' (inserito a mano in Wallet)');
       const bal = cell(fmtMoney(a.balance, a.currency), 'num' + (a.balance < 0 ? ' down' : ''));
-      if (a.pending && (a.pending.count || a.pending.unlisted)) {
+      // Pending items that net to zero (e.g. listed credits offset by the inferred holds) change
+      // nothing in the balance, so no flag is shown for them.
+      if (a.pending && (a.pending.count || a.pending.unlisted) && Math.abs(a.pending.amount) >= 0.005) {
         const pd = a.pending;
         const p = document.createElement('span');
         p.className = 'pend';
