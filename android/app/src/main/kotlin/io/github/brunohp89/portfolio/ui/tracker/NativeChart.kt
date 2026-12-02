@@ -236,17 +236,18 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
     var viewStart by remember { mutableFloatStateOf(0f) }
     var viewEnd by remember { mutableFloatStateOf(1f) }
     var startClose by remember { mutableStateOf<Double?>(null) }
+    /** The period's window: from the range start to the last bar, with a little room on the right. */
+    fun resetView() {
+        if (p == null || p.bars.isEmpty()) return
+        val nb = p.bars.size
+        var i = 0
+        if (p.from != null) while (i < nb - 1 && p.bars[i].t < p.from) i++
+        viewStart = i - 0.5f
+        viewEnd = nb - 1 + 3f
+        startClose = p.bars[max(0, i - 1)].c
+    }
     remember(version) {
-        if (p != null && p.bars.isNotEmpty()) {
-            val nb = p.bars.size
-            if (!(p.keepZoom && viewEnd > viewStart && viewStart < nb)) {
-                var i = 0
-                if (p.from != null) while (i < nb - 1 && p.bars[i].t < p.from) i++
-                viewStart = i - 0.5f
-                viewEnd = nb - 1 + 3f
-                startClose = p.bars[max(0, i - 1)].c
-            }
-        }
+        if (p != null && p.bars.isNotEmpty() && !(p.keepZoom && viewEnd > viewStart && viewStart < p.bars.size)) resetView()
         0
     }
     var cross by remember(version) { mutableStateOf<Int?>(null) }
@@ -289,7 +290,7 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
 
     // Layout (px), shared by drawing and touch
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val axisW = with(density) { 64.dp.toPx() }
+    var axisW = with(density) { 56.dp.toPx() } // set from the widest label below
     val timeH = with(density) { 20.dp.toPx() }
     val paneH = with(density) { 90.dp.toPx() }
     val legendH = with(density) { 34.dp.toPx() }
@@ -324,6 +325,15 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
     fun yOf(v: Double, h: Float): Float? = tr(v, base)?.let { ((1 - (it - yLo) / (yHi - yLo)) * mainH(h)).toFloat() }
     fun priceAt(y: Float, h: Float): Double = inv(yHi - (y / mainH(h)) * (yHi - yLo), base)
 
+    // Price axis labels, and the axis as wide as the widest of them (as TradingView sizes it)
+    val ticks = if (p.scale == 1) niceTicks(exp(yLo), exp(yHi), 5).filter { it > 0 } else niceTicks(yLo, yHi, 5)
+    fun tickLabel(t: Double) = if (p.scale == 2) Fmt.number(t, 1) + "%" else usd(t)
+    val lastLabel = if (p.scale == 2) Fmt.number(tr(bars.last().c, base) ?: 0.0, 2) + "%" else usd(bars.last().c)
+    val labelStyleBold = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+    axisW = (ticks.map { tm.measure(AnnotatedString(tickLabel(it)), axisStyle).size.width.toFloat() } +
+        tm.measure(AnnotatedString(lastLabel), labelStyleBold).size.width.toFloat() + with(density) { 4.dp.toPx() })
+        .max() + with(density) { 8.dp.toPx() }
+
     fun tapAt(o: Offset, w: Float, h: Float) {
         if (o.x > plotW(w)) return
         val i = idxAt(o.x, w)
@@ -349,15 +359,25 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
     }
 
     val tapLatest = androidx.compose.runtime.rememberUpdatedState<(Offset, Float, Float) -> Unit> { o, w, h -> tapAt(o, w, h) }
+    val axisLatest = androidx.compose.runtime.rememberUpdatedState(axisW)
+    var lastAxisTap by remember { mutableStateOf(0L) }
+    fun onAxes(o: Offset, w: Float, h: Float) = o.x > w - axisLatest.value || o.y > h - timeH
+    fun setCross(o: Offset, w: Float, h: Float) {
+        cross = ((viewStart + o.x.coerceIn(0f, w - axisLatest.value) / ((w - axisLatest.value) / max(1e-3f, viewEnd - viewStart))).roundToInt()).coerceIn(0, n - 1)
+        crossY = o.y.coerceIn(0f, h - timeH)
+    }
     Canvas(
         modifier.pointerInput(n, tool, version) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val start = down.position
                 var last = start
-                var mode = 0 // 0 undecided, 1 pan, 2 pinch, 3 let the screen scroll
+                var mode = 0 // 0 undecided, 1 pan, 2 pinch, 3 let the screen scroll, 4 move the crosshair
+                val w0 = size.width.toFloat(); val h0 = size.height.toFloat()
                 do {
-                    val ev = awaitPointerEvent()
+                    // A finger held still for a moment starts the crosshair (as a long press does in TradingView).
+                    val ev = (if (mode == 0 && !onAxes(start, w0, h0)) withTimeoutOrNull(350L) { awaitPointerEvent() } else awaitPointerEvent())
+                    if (ev == null) { mode = 4; setCross(start, w0, h0); continue }
                     val pressed = ev.changes.filter { it.pressed }
                     if (pressed.size >= 2) {
                         mode = 2
@@ -372,7 +392,9 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
                     } else if (pressed.size == 1 && mode != 2) {
                         val ch = pressed[0]
                         val d = ch.position - start
-                        if (mode == 0 && (abs(d.x) > slop || abs(d.y) > slop)) mode = if (abs(d.x) > abs(d.y)) 1 else 3
+                        // Sideways: moves the crosshair when it is on, else pans. Up and down: scrolls the screen.
+                        if (mode == 0 && (abs(d.x) > slop || abs(d.y) > slop)) mode = if (abs(d.x) > abs(d.y)) (if (cross != null) 4 else 1) else 3
+                        if (mode == 4) { setCross(ch.position, w0, h0); ch.consume() }
                         if (mode == 1) {
                             val w = size.width.toFloat()
                             val shift = -(ch.position.x - last.x) / barW(w)
@@ -383,8 +405,14 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
                         }
                         last = ch.position
                     }
-                } while (ev.changes.any { it.pressed })
-                if (mode == 0) tapLatest.value(start, size.width.toFloat(), size.height.toFloat())
+                } while (ev == null || ev.changes.any { it.pressed })
+                if (mode == 0) {
+                    if (onAxes(start, w0, h0)) {
+                        // Double tap on an axis: back to the period's window, scale fitted (TradingView's reset)
+                        val now = System.currentTimeMillis()
+                        if (now - lastAxisTap < 350) { resetView(); cross = null; lastAxisTap = 0L } else lastAxisTap = now
+                    } else tapLatest.value(start, w0, h0)
+                }
             }
         },
     ) {
@@ -394,13 +422,11 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
         val bw = barW(w)
 
         // Grid and price axis
-        val ticks = if (p.scale == 1) niceTicks(exp(yLo), exp(yHi), 5).filter { it > 0 } else niceTicks(if (p.scale == 2) yLo else yLo, yHi, 5)
         for (t in ticks) {
             val y = if (p.scale == 1) ((1 - (ln(t) - yLo) / (yHi - yLo)) * mh).toFloat() else ((1 - (t - yLo) / (yHi - yLo)) * mh).toFloat()
             if (y < 0 || y > mh) continue
             drawLine(grid, Offset(0f, y), Offset(pw, y), 1f)
-            val label = if (p.scale == 2) Fmt.number(t, 1) + "%" else usd(t)
-            text(tm, label, Offset(pw + 6f, y - 7.dp.toPx()), axisStyle)
+            text(tm, tickLabel(t), Offset(pw + 4.dp.toPx(), y - 7.dp.toPx()), axisStyle)
         }
         drawLine(scheme.outlineVariant, Offset(pw, 0f), Offset(pw, h - timeH), 1f)
 
@@ -532,10 +558,9 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
         // Last value label on the price axis
         yOf(bars.last().c, h)?.takeIf { it in 0f..mh }?.let { y ->
             val col = if (bars.last().c >= bars.last().o) market.up else market.down
-            val lab = if (p.scale == 2) Fmt.number(tr(bars.last().c, base) ?: 0.0, 2) + "%" else usd(bars.last().c)
-            val lay = tm.measure(AnnotatedString(lab), TextStyle(fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.SemiBold))
-            drawRect(col, Offset(pw + 2f, y - lay.size.height / 2f - 2f), Size(lay.size.width + 8f, lay.size.height + 4f))
-            drawText(lay, topLeft = Offset(pw + 6f, y - lay.size.height / 2f))
+            val lay = tm.measure(AnnotatedString(lastLabel), labelStyleBold.copy(color = Color.White))
+            drawRect(col, Offset(pw + 2f, y - lay.size.height / 2f - 2f), Size(lay.size.width + 4.dp.toPx(), lay.size.height + 4f))
+            drawText(lay, topLeft = Offset(pw + 2.dp.toPx(), y - lay.size.height / 2f))
         }
 
         // Legend: the bar under the crosshair, or the last one

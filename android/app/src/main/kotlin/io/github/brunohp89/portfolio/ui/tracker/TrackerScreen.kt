@@ -121,13 +121,26 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
     var pickSymbols by remember { mutableStateOf(false) }
     var editIndicators by remember { mutableStateOf(false) }
     var pendingTap by remember { mutableStateOf<ChartTap?>(null) }
-    var sort by rememberSaveable { mutableStateOf("value") }
-    LaunchedEffect(Unit) { while (true) { clock = Nyse.countdown(); delay(30_000) } }
+    var sort by rememberSaveable { mutableStateOf("day") }
+    var nyseOpen by remember { mutableStateOf(Nyse.isOpen()) }
+    var nowText by remember { mutableStateOf("") }
+    val finnhubOn = androidx.compose.ui.platform.LocalContext.current.let { (it.applicationContext as io.github.brunohp89.portfolio.PortfolioApplication).store.settings.value.finnhubEnabled }
+    LaunchedEffect(Unit) {
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")
+        while (true) {
+            clock = Nyse.countdown(); nyseOpen = Nyse.isOpen()
+            val z = io.github.brunohp89.portfolio.core.AppZone.zone
+            val now = java.time.ZonedDateTime.now(z)
+            nowText = fmt.format(now) + " " + now.zone.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ITALY)
+            delay(1_000)
+        }
+    }
     val snap = st.snapshot
     val k = live.kpis
+    val fhKey = remember(snap) { model.finnhubKey() }
 
     if (pickSymbols && snap != null) {
-        SymbolPicker(snap.positions, st.custom, onDone = { set -> pickSymbols = false; if (set.isNotEmpty()) model.setCustom(set) }, onDismiss = { pickSymbols = false })
+        SymbolPicker(snap.positions, st.custom, fhKey, onDone = { set -> pickSymbols = false; if (set.isNotEmpty()) model.setCustom(set) }, onDismiss = { pickSymbols = false })
     }
     if (editIndicators) IndicatorsDialog(st.indicators, onAdd = model::addIndicator, onRemove = model::removeIndicator, onDismiss = { editIndicators = false })
     pendingTap?.let { tap ->
@@ -155,17 +168,16 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            ScreenHeader("Tracker") {
-                val ok = crypto == FeedStatus.OK || stocks == FeedStatus.OK
-                Row(
-                    Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(999.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    StatusDot(if (ok) PortfolioThemeExtras.market.up else MaterialTheme.colorScheme.outlineVariant)
-                    Text(clock, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                SettingsButton(onSettings)
+            ScreenHeader("Tracker") { SettingsButton(onSettings) }
+            // The PWA's status pills: crypto feed, stock and fund feed, NYSE, clock with its time zone
+            val m = PortfolioThemeExtras.market
+            fun feedColor(f: FeedStatus) = when (f) { FeedStatus.OK -> m.up; FeedStatus.CONNECTING -> m.warn; FeedStatus.ERROR -> m.down; FeedStatus.OFF -> null }
+            fun feedText(f: FeedStatus, live: String) = when (f) { FeedStatus.OK -> live; FeedStatus.CONNECTING -> "connessione…"; FeedStatus.ERROR -> "errore"; FeedStatus.OFF -> "prezzi dello snapshot" }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Pill(feedColor(crypto), "Crypto: " + feedText(crypto, "live"))
+                Pill(feedColor(stocks), "Azioni/fondi: " + feedText(stocks, if (finnhubOn) "Finnhub live + Yahoo" else "Yahoo"))
+                Pill(if (nyseOpen) m.up else MaterialTheme.colorScheme.outlineVariant, clock)
+                Pill(null, nowText)
             }
         }
         up.release?.let { r ->
@@ -316,6 +328,7 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
             Column {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SymbolIcon(r.p, fhKey)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val mk = Nyse.marketOf(r.p.kind)
@@ -473,7 +486,7 @@ private fun ClosedPositions(live: LiveView) {
 }
 
 @Composable
-private fun SymbolPicker(positions: List<io.github.brunohp89.portfolio.core.Position>, selected: Set<String>, onDone: (Set<String>) -> Unit, onDismiss: () -> Unit) {
+private fun SymbolPicker(positions: List<io.github.brunohp89.portfolio.core.Position>, selected: Set<String>, finnhubKey: String?, onDone: (Set<String>) -> Unit, onDismiss: () -> Unit) {
     var sel by remember { mutableStateOf(selected) }
     val symbols = positions.map { it.symbol }.distinct()
     // Quick selections of the PWA's picker
@@ -495,7 +508,8 @@ private fun SymbolPicker(positions: List<io.github.brunohp89.portfolio.core.Posi
                 for (s in symbols.sorted()) {
                     Row(Modifier.fillMaxWidth().clickable { sel = if (s in sel) sel - s else sel + s }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = s in sel, onCheckedChange = { sel = if (it) sel + s else sel - s })
-                        Text(s)
+                        positions.firstOrNull { it.symbol == s }?.let { SymbolIcon(it, finnhubKey, 24.dp) }
+                        Text("  $s")
                     }
                 }
             }
@@ -558,4 +572,17 @@ private fun IndicatorsDialog(list: List<JsonObject>, onAdd: (String, Map<String,
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fine") } },
     )
+}
+
+/** A status pill as in the PWA's header: a dot (none when the source is off) and a short text. */
+@Composable
+private fun Pill(dot: Color?, text: String) {
+    Row(
+        Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(999.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (dot != null) StatusDot(dot)
+        Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+    }
 }

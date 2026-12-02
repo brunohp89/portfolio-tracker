@@ -31,6 +31,8 @@ object Notifier {
                 .apply { description = "Brief giornaliero pronto" },
             NotificationChannel(channelId(AlertType.UPDATE), "Aggiornamenti", NotificationManager.IMPORTANCE_LOW)
                 .apply { description = "Nuova versione dell'app" },
+            NotificationChannel(channelId(AlertType.VALUE), "Valore giornaliero", NotificationManager.IMPORTANCE_LOW)
+                .apply { description = "Valore del portafoglio dopo la chiusura di Wall Street" },
         )
         nm.createNotificationChannels(channels)
     }

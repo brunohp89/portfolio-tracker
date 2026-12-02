@@ -15,6 +15,7 @@ enum class AlertType(val label: String) {
     CONNECTOR("Connettori"),
     BRIEF("Brief"),
     UPDATE("Aggiornamenti"),
+    VALUE("Valore"),
 }
 
 @Serializable

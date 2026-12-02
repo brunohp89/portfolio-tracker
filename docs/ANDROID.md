@@ -64,6 +64,7 @@ the notify token and raises:
 |---|---|---|
 | New transaction | Every new item of `/transactions/recent` (Plaid and Wallet, stable ids). A posted Plaid transaction that replaces a pending one already notified is not notified again. The first run only records what exists. Expenses at or below the chosen amount are skipped (default: every transaction); more than 3 at once become one summary | Movimenti |
 | Broken connector | Plaid reports the Item broken (login, consent expired, updates failing), Wallet fails, or a Wallet bank-synced account has not synced for 24 hours. Once per connector and day; the repair is logged in Avvisi | Connettori |
+| Daily portfolio value | Once a day, at the first check after 16:10 New York time: the portfolio at Yahoo's latest prices (crypto included, through the snapshot's proxy), the day's change and the net worth. Reads `/snapshot` and `/wallet` with the notify token | Valore giornaliero |
 | Brief ready | The brief file in Drive changed (`/check`); with the numbers of `/brief/summary` when present | Brief |
 | App update | A newer GitHub Release, checked at most every 6 hours, once per version | Aggiornamenti |
 

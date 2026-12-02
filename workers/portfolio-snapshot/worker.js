@@ -255,7 +255,8 @@ const DEVICES_MAX = 20;
 const DEVICE_TOKEN_PREFIX = "pd_";
 /** GET routes a "notify" token may read (the Android app's background checks). Everything else, POSTs
  * included, refuses it. */
-const NOTIFY_ROUTES = new Set(["/transactions/recent", "/wallet", "/check", "/brief/summary"]);
+// /snapshot: the positions, for the daily portfolio value notification (read only, as the rest)
+const NOTIFY_ROUTES = new Set(["/transactions/recent", "/wallet", "/check", "/brief/summary", "/snapshot"]);
 /** Device list kept in memory briefly, so a request does not read KV every time (a revocation reaches
  * other isolates within this time). */
 const DEVICES_TTL_MS = 60 * 1000;

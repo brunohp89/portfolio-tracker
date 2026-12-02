@@ -47,6 +47,7 @@ class PeriodicCheck(context: Context, params: WorkerParameters) : CoroutineWorke
             { checkConnectors(ctx, store, api, settings) },
             { checkBrief(ctx, store, api, settings) },
             { checkUpdate(ctx, store, settings) },
+            { checkDailyValue(ctx, store, api, settings) },
         )
         for (step in steps) {
             try {
@@ -160,6 +161,42 @@ class PeriodicCheck(context: Context, params: WorkerParameters) : CoroutineWorke
         Notifier.post(ctx, Alert("brief-${brief.modifiedTime}", AlertType.BRIEF, "Brief pronto", body, System.currentTimeMillis()), TAB_BRIEF, "Brief pronto")
     }
 
+    // ---------- daily portfolio value ----------
+
+    /**
+     * Once a day, at the first check after 16:10 New York time: the portfolio at the latest prices
+     * (Yahoo through the snapshot's proxy, crypto included), the day's change and the net worth.
+     */
+    private suspend fun checkDailyValue(ctx: Context, store: Store, api: WorkerApi, settings: Settings) {
+        if (!settings.notifyDailyValue) return
+        val ny = java.time.ZonedDateTime.now(io.github.brunohp89.portfolio.core.Nyse.NY)
+        if (ny.toLocalTime() < java.time.LocalTime.of(16, 10)) return
+        val day = ny.toLocalDate().toString()
+        if (store.getString(KEY_VALUE_DAY) == day) return
+        val text = api.snapshot(null)?.first ?: return
+        val snap = io.github.brunohp89.portfolio.core.SnapshotParser.parse(text)
+        val market = io.github.brunohp89.portfolio.tracker.MarketData(settings.proxyOverride.ifBlank { null } ?: snap.proxy)
+        val held = snap.positions.filter { it.isMarket && it.qty != 0.0 }
+        val quotes = held.map { market.yahooSymbol(it) }.distinct().chunked(20).flatMap { runCatching { market.spark(it).entries }.getOrDefault(emptySet()) }.associate { it.key to it.value }
+        if (held.isNotEmpty() && quotes.isEmpty()) return // no prices now: try at the next check
+        var value = 0.0; var dayChange = 0.0; var prevValue = 0.0
+        for (p in snap.positions) {
+            if (!p.isMarket) { value += p.value; prevValue += p.value; continue }
+            val q = quotes[market.yahooSymbol(p)]
+            val px = q?.price ?: p.price
+            value += p.qty * px
+            val prev = q?.prev
+            if (prev != null && prev > 0) { dayChange += p.qty * (px - prev); prevValue += p.qty * prev } else prevValue += p.qty * px
+        }
+        val liq = runCatching { io.github.brunohp89.portfolio.ui.accounts.liquidityUsd(api.wallet().first) }.getOrNull()
+        store.putString(KEY_VALUE_DAY, day)
+        val body = listOfNotNull(
+            "Oggi " + Fmt.signedMoney(dayChange) + " (" + Fmt.pct(if (prevValue != 0.0) dayChange / prevValue else 0.0) + ")",
+            liq?.let { "Patrimonio " + Fmt.money(value + it) },
+        ).joinToString(" · ")
+        Notifier.post(ctx, Alert("value-$day", AlertType.VALUE, "Portafoglio " + Fmt.money(value), body, System.currentTimeMillis()), TAB_TRACKER, "Valore del portafoglio")
+    }
+
     // ---------- app updates ----------
 
     private suspend fun checkUpdate(ctx: Context, store: Store, settings: Settings) {
@@ -180,6 +217,7 @@ class PeriodicCheck(context: Context, params: WorkerParameters) : CoroutineWorke
         private const val KEY_SEEN = "check.seenTx"
         private const val KEY_BROKEN = "check.broken"
         private const val KEY_BRIEF_VERSION = "check.briefVersion"
+        private const val KEY_VALUE_DAY = "check.valueDay"
         private const val KEY_UPDATE_AT = "check.updateAt"
         private const val KEY_UPDATE_NOTIFIED = "check.updateNotified"
         private const val MAX_SINGLE = 3

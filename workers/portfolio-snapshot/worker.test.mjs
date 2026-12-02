@@ -115,7 +115,7 @@ test("a notify token only reads what notifications need", async () => {
   assert.equal(n.scope, "notify");
   assert.equal((await call("/transactions/recent", { token: n.token })).status, 200);
   assert.equal((await call("/wallet", { token: n.token })).status, 200);
-  assert.equal((await call("/snapshot", { token: n.token })).status, 403);
+  assert.notEqual((await call("/snapshot", { token: n.token })).status, 403);
   assert.equal((await call("/labels", { token: n.token })).status, 403);
   assert.equal((await call("/accounts/manual", { token: n.token, method: "POST", body: { op: "delete", id: "x" } })).status, 403);
   assert.equal((await call("/app/devices/revoke", { token: n.token, method: "POST", body: { id: "someone-else" } })).status, 403);

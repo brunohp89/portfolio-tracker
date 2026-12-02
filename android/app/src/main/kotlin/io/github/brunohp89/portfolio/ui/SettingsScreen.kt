@@ -92,6 +92,7 @@ fun SettingsScreen(api: WorkerApi, update: UpdateModel, tracker: io.github.bruno
         }
         Toggle("Connettori rotti", "Banca da ricollegare, Wallet non sincronizzato", s.notifyConnectors) { v -> store.updateSettings { it.copy(notifyConnectors = v) } }
         Toggle("Brief pronto", "Ogni notte, quando arriva il brief", s.notifyBrief) { v -> store.updateSettings { it.copy(notifyBrief = v) } }
+        Toggle("Valore del portafoglio", "Ogni giorno dopo la chiusura di Wall Street (16:10 a New York)", s.notifyDailyValue) { v -> store.updateSettings { it.copy(notifyDailyValue = v) } }
         Toggle("Aggiornamenti dell'app", "Quando c'è una nuova versione", s.notifyUpdates) { v -> store.updateSettings { it.copy(notifyUpdates = v) } }
         Toggle("Importi nascosti col telefono bloccato", "Sulla schermata di blocco solo \"Nuovo movimento\"", s.hideAmountsOnLockScreen) { v -> store.updateSettings { it.copy(hideAmountsOnLockScreen = v) } }
         val last = store.getLong(PeriodicCheck.KEY_LAST_RUN)

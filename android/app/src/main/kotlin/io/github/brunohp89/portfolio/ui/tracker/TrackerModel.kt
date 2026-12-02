@@ -389,6 +389,9 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         _state.value.snapshot?.let { applySnapshot(it, fromCache = false) }
     }
 
+    /** Finnhub key for company logos: the one in Settings, else the snapshot's. */
+    fun finnhubKey(): String? = store.settings.value.finnhubKeyOverride.ifBlank { null } ?: _state.value.snapshot?.finnhub
+
     /** The snapshot as JSON (the PWA's "Esporta snapshot JSON"), or null when none is loaded. */
     fun snapshotJson(): String? = app.cache.get("snapshot")
 

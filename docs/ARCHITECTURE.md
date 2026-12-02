@@ -485,8 +485,8 @@ logins of the household). One more bank is read only through Wallet.
 Added on 2026-12-02, all behind the same `Authorization: Bearer` check:
 
 - `POST /app/pair` `{name, scope}` (main `TOKEN` only) issues a device token; `scope` is `full` (every
-  route) or `notify` (only `GET /transactions/recent`, `/wallet`, `/check`, `/brief/summary`, and
-  revoking itself). `GET /app/devices` lists devices, never tokens; `POST /app/devices/revoke` `{id}`
+  route) or `notify` (only `GET /transactions/recent`, `/wallet`, `/check`, `/brief/summary`, `/snapshot` (for the
+  daily portfolio value notification), and revoking itself). `GET /app/devices` lists devices, never tokens; `POST /app/devices/revoke` `{id}`
   removes one (the main token any, a device only itself).
 - `GET /transactions/recent?days=N` (1-30, default 14): every account of `/wallet` in one list with
   stable ids (`plaid:<transaction_id>`, `wallet:<record id>`); a posted Plaid transaction carries the

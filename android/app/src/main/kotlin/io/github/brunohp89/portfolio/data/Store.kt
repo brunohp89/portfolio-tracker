@@ -20,6 +20,8 @@ data class Settings(
     val notifyConnectors: Boolean = true,
     val notifyBrief: Boolean = true,
     val notifyUpdates: Boolean = true,
+    /** Portfolio value once a day, after the NYSE close. */
+    val notifyDailyValue: Boolean = true,
     val hideAmountsOnLockScreen: Boolean = true,
     val finnhubEnabled: Boolean = true,
     /** Time zone of charts and dates (IANA id); empty = the phone's (the PWA's "Fuso orario"). */
@@ -58,6 +60,7 @@ class Store(context: Context) {
         notifyConnectors = prefs.getBoolean("notifyConnectors", true),
         notifyBrief = prefs.getBoolean("notifyBrief", true),
         notifyUpdates = prefs.getBoolean("notifyUpdates", true),
+        notifyDailyValue = prefs.getBoolean("notifyDailyValue", true),
         hideAmountsOnLockScreen = prefs.getBoolean("hideAmountsOnLockScreen", true),
         finnhubEnabled = prefs.getBoolean("finnhubEnabled", true),
         timeZone = prefs.getString("timeZone", "") ?: "",
@@ -76,6 +79,7 @@ class Store(context: Context) {
             .putBoolean("notifyConnectors", s.notifyConnectors)
             .putBoolean("notifyBrief", s.notifyBrief)
             .putBoolean("notifyUpdates", s.notifyUpdates)
+            .putBoolean("notifyDailyValue", s.notifyDailyValue)
             .putBoolean("hideAmountsOnLockScreen", s.hideAmountsOnLockScreen)
             .putBoolean("finnhubEnabled", s.finnhubEnabled)
             .putString("timeZone", s.timeZone)
