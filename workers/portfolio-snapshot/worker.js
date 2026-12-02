@@ -46,6 +46,17 @@
  *                            placeholders only
  *   GET  /plaid/institutions?q=<name>  read-only search of Plaid's institution list, with the
  *                            products each one supports; links nothing and uses no Item
+ *   GET  /brief/summary      newest portfolio_brief_summary.json (key figures and short text written by
+ *                            the brief for the Android app); 404 until the brief writes one
+ *   GET  /brief/xlsx         the newest "Portfolio_Data_*" Google Sheet of the folder, exported as .xlsx
+ *   GET  /transactions/recent?days=  new transactions of every account of /wallet over the last days
+ *                            (default 14, max 30), with stable ids, for the Android app's notifications
+ *   POST /app/pair           {name} -> {deviceId, token}: a token of its own for one device (Android app).
+ *                            Only the main TOKEN can pair. Device tokens open every other route; only
+ *                            their SHA-256 is kept, in PLAID_KV ("devices")
+ *   GET  /app/devices        paired devices (id, name, date), never their tokens
+ *   POST /app/devices/revoke {id} -> removes a device; the main TOKEN can revoke any device, a device
+ *                            token only itself
  * /snapshot and /brief send an ETag; a request carrying it in If-None-Match gets 304 when
  * nothing changed, without downloading the file from Drive.
  */
@@ -57,6 +68,7 @@ const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 const ROUTES = {
   "/snapshot": { envName: "SNAPSHOT_NAME", fallback: "portfolio_tracker_snapshot.json", type: "application/json; charset=utf-8", json: true },
   "/brief": { envName: "BRIEF_NAME", fallback: "portfolio_brief.html", type: "text/html; charset=utf-8", json: false },
+  "/brief/summary": { envName: "BRIEF_SUMMARY_NAME", fallback: "portfolio_brief_summary.json", type: "application/json; charset=utf-8", json: true },
 };
 const MAX_BYTES = 8 * 1024 * 1024;
 
@@ -94,6 +106,15 @@ export default {
         await requireToken(request, env);
         return json(await renameAccount(env, (await request.json().catch(() => ({}))) || {}), 200, cors);
       }
+      if (request.method === "POST" && path === "/app/pair") {
+        const caller = await requireToken(request, env);
+        if (caller.kind !== "main") throw new HttpError(403, "main_token_required", "pair a device with the main TOKEN");
+        return json(await pairDevice(env, (await request.json().catch(() => ({}))) || {}), 200, cors);
+      }
+      if (request.method === "POST" && path === "/app/devices/revoke") {
+        const caller = await requireToken(request, env);
+        return json(await revokeDevice(env, caller, (await request.json().catch(() => ({}))) || {}), 200, cors);
+      }
       if (request.method === "POST" && PLAID_POST_ROUTES[path]) {
         await requireToken(request, env);
         if (!plaidConfigured(env)) throw new HttpError(500, "plaid_not_configured", "set PLAID_CLIENT_ID, PLAID_SECRET and the PLAID_KV binding");
@@ -102,7 +123,7 @@ export default {
       }
       if (request.method !== "GET") throw new HttpError(405, "method_not_allowed");
       if (path === "/") return json({ ok: true, app: "portfolio-snapshot" }, 200, cors);
-      if (!["/check", "/wallet", "/labels", "/plaid/institutions", "/accounts/transactions", "/accounts/manual", "/drawings", "/indicators"].includes(path) && !ROUTES[path]) throw new HttpError(404, "not_found");
+      if (!["/check", "/wallet", "/labels", "/plaid/institutions", "/accounts/transactions", "/accounts/manual", "/drawings", "/indicators", "/transactions/recent", "/brief/xlsx", "/app/devices"].includes(path) && !ROUTES[path]) throw new HttpError(404, "not_found");
 
       await requireToken(request, env);
       if (path === "/wallet") {
@@ -112,6 +133,9 @@ export default {
         return json({ ...summary, manual }, 200, cors);
       }
       if (path === "/accounts/manual") return json({ ok: true, accounts: (await loadManual(env)) || [] }, 200, cors);
+      if (path === "/transactions/recent") return json(await recentTransactions(env, ctx, url.searchParams.get("days")), 200, cors);
+      if (path === "/app/devices") return json({ ok: true, devices: (await loadDevices(env)).map(({ hash, ...d }) => d) }, 200, cors);
+      if (path === "/brief/xlsx") return await briefXlsx(env, cors);
       if (path === "/drawings") return json({ ok: true, drawings: await loadDrawings(env) }, 200, cors);
       if (path === "/indicators") return json({ ok: true, indicators: await loadIndicators(env) }, 200, cors);
       if (path === "/accounts/transactions") return json(await accountTransactions(env, url.searchParams.get("id")), 200, cors);
@@ -181,11 +205,78 @@ function json(body, status, headers) {
 
 // ---------- caller authentication ----------
 
+/**
+ * Accepts the main TOKEN (PWA, brief app) or a device token issued by POST /app/pair.
+ * Returns who called: { kind: "main" } or { kind: "device", deviceId }.
+ */
 async function requireToken(request, env) {
   if (!env.TOKEN || env.TOKEN.length < 16) throw new HttpError(500, "token_not_configured", "set the TOKEN secret (at least 16 characters)");
   const header = request.headers.get("Authorization") || "";
   const given = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
-  if (!given || !(await sameSecret(given, env.TOKEN))) throw new HttpError(401, "unauthorized");
+  if (!given) throw new HttpError(401, "unauthorized");
+  if (await sameSecret(given, env.TOKEN)) return { kind: "main" };
+  if (given.startsWith(DEVICE_TOKEN_PREFIX) && env.PLAID_KV) {
+    const hash = await sha256Hex(given);
+    const device = (await loadDevices(env)).find((d) => d.hash === hash);
+    if (device) return { kind: "device", deviceId: device.id };
+  }
+  throw new HttpError(401, "unauthorized");
+}
+
+// ---------- paired devices (Android app) ----------
+
+const DEVICES_KEY = "devices";
+const DEVICES_MAX = 20;
+const DEVICE_TOKEN_PREFIX = "pd_";
+/** Device list kept in memory briefly, so a request does not read KV every time (a revocation reaches
+ * other isolates within this time). */
+const DEVICES_TTL_MS = 60 * 1000;
+let devicesCache = { at: 0, list: null };
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function loadDevices(env) {
+  if (devicesCache.list && Date.now() - devicesCache.at < DEVICES_TTL_MS) return devicesCache.list;
+  if (!env.PLAID_KV) return [];
+  const saved = await env.PLAID_KV.get(DEVICES_KEY, "json").catch(() => null);
+  const list = Array.isArray(saved) ? saved.filter((d) => d && typeof d.id === "string" && typeof d.hash === "string") : [];
+  devicesCache = { at: Date.now(), list };
+  return list;
+}
+
+async function saveDevices(env, list) {
+  await env.PLAID_KV.put(DEVICES_KEY, JSON.stringify(list));
+  devicesCache = { at: Date.now(), list };
+}
+
+async function pairDevice(env, input) {
+  if (!env.PLAID_KV) throw new HttpError(500, "kv_not_configured", "bind PLAID_KV to pair devices");
+  const name = typeof input.name === "string" ? input.name.replace(/\s+/g, " ").trim().slice(0, 60) : "";
+  // Fresh read, not the cached list: a pairing must not drop a device added by another isolate.
+  devicesCache = { at: 0, list: null };
+  const list = await loadDevices(env);
+  if (list.length >= DEVICES_MAX) throw new HttpError(409, "too_many_devices", `revoke a device first (max ${DEVICES_MAX})`);
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const token = DEVICE_TOKEN_PREFIX + b64url(bytes);
+  const id = b64url(crypto.getRandomValues(new Uint8Array(9)));
+  const device = { id, name: name || "Android", createdAt: new Date().toISOString(), hash: await sha256Hex(token) };
+  await saveDevices(env, [...list, device]);
+  return { ok: true, deviceId: id, token };
+}
+
+async function revokeDevice(env, caller, input) {
+  if (!env.PLAID_KV) throw new HttpError(500, "kv_not_configured");
+  const id = typeof input.id === "string" ? input.id : "";
+  if (caller.kind === "device" && caller.deviceId !== id) throw new HttpError(403, "forbidden", "a device can only revoke itself");
+  devicesCache = { at: 0, list: null };
+  const list = await loadDevices(env);
+  const kept = list.filter((d) => d.id !== id);
+  if (kept.length === list.length) throw new HttpError(404, "device_not_found");
+  await saveDevices(env, kept);
+  return { ok: true, devices: kept.map(({ hash, ...d }) => d) };
 }
 
 /** Compares two secrets through their digests, in time independent of where they differ. */
@@ -832,6 +923,9 @@ function plaidBuild(item, p) {
       const excluded = t.pending && replaced.has(t.transaction_id);
       const list = recent.get(t.account_id) || [];
       list.push({
+        id: t.transaction_id || null,
+        // A posted transaction names the pending one it replaced: the app uses it to notify once.
+        pendingId: t.pending_transaction_id || null,
         date: t.date,
         name: String(t.merchant_name || t.name || "").slice(0, 80),
         amount: round2(-(Number(t.amount) || 0)), // Plaid: positive = money leaving; shown from the account's side
@@ -1375,4 +1469,117 @@ async function accountTransactions(env, id) {
   for (const [k, v] of walletTxCache) if (now - v.at >= WALLET_TX_TTL_MS) walletTxCache.delete(k);
   walletTxCache.set(id, { at: now, body });
   return body;
+}
+
+// ---------- recent transactions of every account (Android notifications) ----------
+
+const RECENT_DAYS_DEFAULT = 14;
+const RECENT_DAYS_MAX = 30;
+const WALLET_RECENT_LIMIT = 100;
+let walletRecentCache = { at: 0, since: "", records: null };
+
+/**
+ * GET /transactions/recent?days=N
+ * Every account of /wallet: Plaid accounts from the last Plaid read (no extra Plaid call), Wallet accounts
+ * from one Wallet records call (cached WALLET_TX_TTL_MS). Each item has a stable id; a posted Plaid
+ * transaction also names the pending one it replaced (pendingId).
+ */
+async function recentTransactions(env, ctx, daysParam) {
+  const days = Math.min(RECENT_DAYS_MAX, Math.max(1, Math.round(Number(daysParam)) || RECENT_DAYS_DEFAULT));
+  const since = isoDay(Date.now() - days * 86400000);
+  const summary = await walletSummary(env, false, ctx);
+  const byId = new Map(summary.accounts.map((a) => [a.id, a]));
+  const out = [];
+  if (plaidConfigured(env)) {
+    const shared = await env.PLAID_KV.get(PLAID_CACHE_KEY, "json").catch(() => null);
+    for (const entry of newestItems([plaidCache, shared]).values()) {
+      for (const acc of entry.accounts) {
+        const a = byId.get(acc.id); // joint-account copies dropped by /wallet are skipped here too
+        if (!a) continue;
+        for (const t of acc.recent || []) {
+          if (!t.date || t.date < since) continue;
+          out.push({
+            id: t.id ? `plaid:${t.id}` : null,
+            pendingId: t.pendingId ? `plaid:${t.pendingId}` : null,
+            source: "plaid",
+            accountId: a.id,
+            account: a.name,
+            currency: a.currency,
+            date: t.date,
+            name: t.name,
+            amount: t.amount,
+            status: t.status,
+          });
+        }
+      }
+    }
+  }
+  let wallet = { ok: true, error: null };
+  const walletIds = new Set(summary.accounts.filter((a) => a.source === "wallet").map((a) => a.id));
+  if (walletIds.size && env.WALLET_API_TOKEN) {
+    try {
+      let records = walletRecentCache.records;
+      if (!records || walletRecentCache.since !== since || Date.now() - walletRecentCache.at >= WALLET_TX_TTL_MS) {
+        if (Date.now() < walletBackoffUntil) throw new HttpError(503, "wallet_rate_limited", "Wallet asked to wait, retry later");
+        const { data } = await walletFetch(env, "records", { sortBy: "-recordDate", limit: String(WALLET_RECENT_LIMIT), recordDate: `gte.${since}` });
+        records = data.records || [];
+        walletRecentCache = { at: Date.now(), since, records };
+      }
+      for (const r of records) {
+        const a = byId.get(r.accountId);
+        if (!a || !walletIds.has(r.accountId)) continue;
+        out.push({
+          id: r.id ? `wallet:${r.id}` : null,
+          pendingId: null,
+          source: "wallet",
+          accountId: a.id,
+          account: a.name,
+          currency: (r.amount && r.amount.currencyCode) || a.currency,
+          date: String(r.recordDate || "").slice(0, 10),
+          name: String(r.counterParty || r.note || (r.category && r.category.name) || "").slice(0, 80),
+          amount: round2(Number(r.amount && r.amount.value) || 0),
+          status: r.recordState === "uncleared" ? "uncleared" : "posted",
+          transfer: !!r.transfer,
+        });
+      }
+    } catch (err) {
+      wallet = { ok: false, error: { code: (err instanceof HttpError && err.code) || "wallet_error", message: String((err && err.message) || err) } };
+    }
+  }
+  out.sort((x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : 0));
+  return { ok: true, generatedAt: new Date().toISOString(), since, days, wallet, transactions: out };
+}
+
+// ---------- brief workbook (.xlsx) ----------
+
+const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const BRIEF_SHEET_PREFIX = "Portfolio_Data_";
+
+/** GET /brief/xlsx: the newest Portfolio_Data_* Google Sheet of the folder, exported by Drive as .xlsx. */
+async function briefXlsx(env, cors) {
+  const folder = (env.FOLDER_ID || "").trim();
+  if (!/^[A-Za-z0-9_-]{10,}$/.test(folder)) throw new HttpError(500, "folder_not_configured", "set FOLDER_ID to the Drive folder id");
+  const params = new URLSearchParams({
+    q: `'${folder}' in parents and name contains '${BRIEF_SHEET_PREFIX}' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false`,
+    orderBy: "modifiedTime desc",
+    pageSize: "1",
+    fields: "files(id,name,modifiedTime)",
+    supportsAllDrives: "true",
+    includeItemsFromAllDrives: "true",
+  });
+  const data = await (await driveFetch(env, `${DRIVE_FILES}?${params}`)).json();
+  const file = data.files && data.files[0];
+  if (!file) throw new HttpError(404, "no_workbook", "no Portfolio_Data_* sheet is visible in the folder");
+  const res = await driveFetch(env, `${DRIVE_FILES}/${encodeURIComponent(file.id)}/export?mimeType=${encodeURIComponent(XLSX_MIME)}`);
+  const safeName = String(file.name).replace(/[^A-Za-z0-9_.-]/g, "_");
+  return new Response(res.body, {
+    status: 200,
+    headers: {
+      ...cors,
+      "Content-Type": XLSX_MIME,
+      "Content-Disposition": `attachment; filename="${safeName}.xlsx"`,
+      "X-File-Version": `"${file.id}-${file.modifiedTime}"`,
+      "Last-Modified": new Date(file.modifiedTime).toUTCString(),
+    },
+  });
 }
