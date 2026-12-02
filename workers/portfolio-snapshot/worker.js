@@ -32,7 +32,7 @@
  *                    Accounts linked through Plaid replace their Wallet twin (same last 4
  *                    digits) with the bank's live balance, pending transactions included.
  *   GET /accounts/transactions?id=  latest transactions of one account of /wallet (detail view)
- *   POST /plaid/link-token   {itemId?, redirectUri?} -> {linkToken} to open Plaid Link
+ *   POST /plaid/link-token   {itemId?, redirectUri?, androidPackageName?} -> {linkToken} to open Plaid Link
  *                            (itemId = update mode, to re-authorise a linked bank)
  *   POST /plaid/exchange     {publicToken, institutionName?} -> stores the bank's access token
  *   POST /accounts/rename    {id, name} -> custom display name for an account, kept in PLAID_KV
@@ -58,6 +58,10 @@
  *   GET  /app/devices        paired devices (id, name, date), never their tokens
  *   POST /app/devices/revoke {id} -> removes a device; the main TOKEN can revoke any device, a device
  *                            token only itself
+ *   GET  /institutions/logos  {accountId: {name, color, logo}} for the accounts of /wallet: Plaid banks
+ *                            from Plaid's institution metadata, Wallet banks matched by name or chosen
+ *                            by hand; kept in PLAID_KV ("logos")
+ *   POST /institutions/logos  {accountId, institutionId|null} -> sets (or clears) the bank of an account
  * /snapshot and /brief send an ETag; a request carrying it in If-None-Match gets 304 when
  * nothing changed, without downloading the file from Drive.
  */
@@ -116,6 +120,11 @@ export default {
         const caller = await requireToken(request, env); // any device may revoke itself (checked inside)
         return json(await revokeDevice(env, caller, (await request.json().catch(() => ({}))) || {}), 200, cors);
       }
+      if (request.method === "POST" && path === "/institutions/logos") {
+        await requireFull(request, env);
+        if (!plaidConfigured(env)) throw new HttpError(500, "plaid_not_configured");
+        return json(await setAccountLogo(env, ctx, (await request.json().catch(() => ({}))) || {}), 200, cors);
+      }
       if (request.method === "POST" && PLAID_POST_ROUTES[path]) {
         await requireFull(request, env);
         if (!plaidConfigured(env)) throw new HttpError(500, "plaid_not_configured", "set PLAID_CLIENT_ID, PLAID_SECRET and the PLAID_KV binding");
@@ -124,7 +133,7 @@ export default {
       }
       if (request.method !== "GET") throw new HttpError(405, "method_not_allowed");
       if (path === "/") return json({ ok: true, app: "portfolio-snapshot" }, 200, cors);
-      if (!["/check", "/wallet", "/labels", "/plaid/institutions", "/accounts/transactions", "/accounts/manual", "/drawings", "/indicators", "/transactions/recent", "/brief/xlsx", "/app/devices"].includes(path) && !ROUTES[path]) throw new HttpError(404, "not_found");
+      if (!["/check", "/wallet", "/labels", "/plaid/institutions", "/accounts/transactions", "/accounts/manual", "/drawings", "/indicators", "/transactions/recent", "/brief/xlsx", "/app/devices", "/institutions/logos"].includes(path) && !ROUTES[path]) throw new HttpError(404, "not_found");
 
       const caller = await requireToken(request, env);
       if (caller.scope === "notify" && !NOTIFY_ROUTES.has(path)) throw new HttpError(403, "forbidden", "this token only reads what notifications need");
@@ -138,6 +147,10 @@ export default {
       if (path === "/transactions/recent") return json(await recentTransactions(env, ctx, url.searchParams.get("days")), 200, cors);
       if (path === "/app/devices") return json({ ok: true, devices: (await loadDevices(env)).map(({ hash, ...d }) => d) }, 200, cors);
       if (path === "/brief/xlsx") return await briefXlsx(env, cors);
+      if (path === "/institutions/logos") {
+        if (!plaidConfigured(env)) return json({ ok: true, logos: {} }, 200, cors);
+        return json(await accountLogos(env, ctx), 200, cors);
+      }
       if (path === "/drawings") return json({ ok: true, drawings: await loadDrawings(env) }, 200, cors);
       if (path === "/indicators") return json({ ok: true, indicators: await loadIndicators(env) }, 200, cors);
       if (path === "/accounts/transactions") return json(await accountTransactions(env, url.searchParams.get("id")), 200, cors);
@@ -708,6 +721,11 @@ async function plaidLinkToken(env, input) {
     body.transactions = { days_requested: 30 };
   }
   if (typeof input.redirectUri === "string" && /^https:\/\/[^\s]+$/.test(input.redirectUri)) body.redirect_uri = input.redirectUri;
+  // Android app (Plaid Link Android SDK): OAuth banks return to the app by its package name.
+  if (typeof input.androidPackageName === "string" && /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/.test(input.androidPackageName)) {
+    body.android_package_name = input.androidPackageName;
+    delete body.redirect_uri;
+  }
   const data = await plaidCall(env, "/link/token/create", body);
   return { ok: true, linkToken: data.link_token, expiration: data.expiration };
 }
@@ -1595,4 +1613,91 @@ async function briefXlsx(env, cors) {
       "Last-Modified": new Date(file.modifiedTime).toUTCString(),
     },
   });
+}
+
+// ---------- bank logos (Android app) ----------
+
+const LOGOS_KEY = "logos";
+const LOGO_REFRESH_MS = 30 * 86400000;
+const LOGO_RETRY_MS = 7 * 86400000;
+
+async function institutionInfo(env, institutionId) {
+  const data = await plaidCall(env, "/institutions/get_by_id", {
+    institution_id: institutionId,
+    country_codes: plaidCountries(env),
+    options: { include_optional_metadata: true },
+  }, PLAID_CALL_TIMEOUT_MS);
+  const i = data.institution || {};
+  return { institutionId, name: i.name || null, color: /^#[0-9a-f]{6}$/i.test(i.primary_color || "") ? i.primary_color : null, logo: typeof i.logo === "string" ? i.logo : null, at: Date.now() };
+}
+
+/** Words of an account name that are worth searching (letters only, 3+ chars). */
+const nameWords = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/[^a-z]+/).filter((w) => w.length >= 3);
+
+/**
+ * GET /institutions/logos. Plaid banks: institution of the Item (its id from the Item record, else
+ * /item/get), with Plaid's logo and colour, refreshed monthly. Wallet bank-synced accounts: an
+ * institution chosen by hand, else one found by searching the account's name, accepted only when every
+ * word of the institution's name appears in the account's name (retried weekly). One KV write when
+ * something changed.
+ */
+async function accountLogos(env, ctx) {
+  const store = (await env.PLAID_KV.get(LOGOS_KEY, "json").catch(() => null)) || {};
+  store.byItem = store.byItem || {};
+  store.byAccount = store.byAccount || {};
+  let changed = false;
+  const now = Date.now();
+  const items = await plaidItems(env);
+  await Promise.all(items.map(async (item) => {
+    const cur = store.byItem[item.itemId];
+    if (cur && now - (cur.at || 0) < LOGO_REFRESH_MS) return;
+    try {
+      let institutionId = item.institutionId;
+      if (!institutionId) institutionId = (await plaidCall(env, "/item/get", { access_token: item.accessToken }, PLAID_CALL_TIMEOUT_MS)).item.institution_id;
+      if (!institutionId) return;
+      store.byItem[item.itemId] = await institutionInfo(env, institutionId);
+      changed = true;
+    } catch { /* keep what we have */ }
+  }));
+  const summary = await walletSummary(env, false, ctx);
+  const logos = {};
+  const pick = (x) => (x && (x.logo || x.color || x.name) ? { name: x.name, color: x.color, logo: x.logo } : null);
+  for (const a of summary.accounts) {
+    const manual = store.byAccount[a.id] || (a.walletId && store.byAccount[a.walletId]);
+    if (manual && manual.manual) { const p = pick(manual); if (p) logos[a.id] = p; continue; }
+    if (a.itemId && store.byItem[a.itemId]) { const p = pick(store.byItem[a.itemId]); if (p) logos[a.id] = p; continue; }
+    if (a.source !== "wallet" || !a.bankSync) continue;
+    let found = store.byAccount[a.id];
+    if (!found || (!found.institutionId && now - (found.at || 0) >= LOGO_RETRY_MS)) {
+      found = { institutionId: null, at: now };
+      try {
+        const words = new Set(nameWords(a.originalName || a.name));
+        const res = await plaidInstitutions(env, (a.originalName || a.name).slice(0, 80));
+        const hit = res.institutions.find((i) => { const w = nameWords(i.name); return w.length && w.every((x) => words.has(x)); });
+        if (hit) found = await institutionInfo(env, hit.id);
+      } catch { /* try again next week */ }
+      store.byAccount[a.id] = found;
+      changed = true;
+    }
+    const p = pick(found);
+    if (p) logos[a.id] = p;
+  }
+  if (changed) await env.PLAID_KV.put(LOGOS_KEY, JSON.stringify(store)).catch(() => {});
+  return { ok: true, logos };
+}
+
+/** POST /institutions/logos {accountId, institutionId|null}: the bank of an account, chosen by hand. */
+async function setAccountLogo(env, ctx, input) {
+  const id = typeof input.accountId === "string" ? input.accountId : "";
+  if (!/^[A-Za-z0-9:_-]{6,120}$/.test(id)) throw new HttpError(400, "bad_request", "accountId missing or invalid");
+  const store = (await env.PLAID_KV.get(LOGOS_KEY, "json").catch(() => null)) || {};
+  store.byAccount = store.byAccount || {};
+  if (input.institutionId == null || input.institutionId === "") {
+    delete store.byAccount[id];
+  } else {
+    if (typeof input.institutionId !== "string" || !/^ins_[A-Za-z0-9]{1,40}$/.test(input.institutionId)) throw new HttpError(400, "bad_request", "institutionId invalid");
+    store.byAccount[id] = { ...(await institutionInfo(env, input.institutionId)), manual: true };
+  }
+  await env.PLAID_KV.put(LOGOS_KEY, JSON.stringify(store));
+  return accountLogos(env, ctx);
 }
