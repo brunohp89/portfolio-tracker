@@ -62,6 +62,9 @@ class WorkerApi(baseUrl: String, private val token: String) {
     /** Brief page HTML, or null when [etag] still matches. */
     suspend fun brief(etag: String?): Pair<String, String?>? = conditional("/brief", etag)
 
+    /** Brief data (every section, written by the brief), or null when [etag] still matches; 404 when absent. */
+    suspend fun briefData(etag: String?): Pair<String, String?>? = conditional("/brief/data", etag)
+
     suspend fun briefSummary(): BriefSummary? = try {
         AppJson.decodeFromString<BriefSummary>(getText("/brief/summary"))
     } catch (e: WorkerException) {

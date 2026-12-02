@@ -92,7 +92,7 @@ fun BriefScreen(model: BriefModel, tracker: TrackerModel, onSettings: () -> Unit
     ) {
         item {
             ScreenHeader("Brief") { SettingsButton(onSettings) }
-            val asof = s?.asof ?: snap?.asof
+            val asof = st.data?.get("asof")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } ?: s?.asof ?: snap?.asof
             if (asof != null) Muted("Brief del " + runCatching { Fmt.weekday(LocalDate.parse(asof.take(10))) }.getOrDefault(asof))
         }
         if (s != null && (s.headline != null || s.paragraphs.isNotEmpty())) {
@@ -104,7 +104,9 @@ fun BriefScreen(model: BriefModel, tracker: TrackerModel, onSettings: () -> Unit
                 }
             }
         }
-        item {
+        val native = st.data
+        if (native != null) briefSections(native)
+        if (native == null) item {
             // Key figures: from the brief's summary when present, else from the snapshot the brief wrote.
             val value = s?.value ?: snap?.history?.get("value")?.lastOrNull { it != null }
             val mwr = s?.mwr ?: snap?.mwr?.get("total")
@@ -122,7 +124,7 @@ fun BriefScreen(model: BriefModel, tracker: TrackerModel, onSettings: () -> Unit
                 }
             }
         }
-        if (!s?.allocation.isNullOrEmpty()) {
+        if (native == null && !s?.allocation.isNullOrEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Allocazione", style = MaterialTheme.typography.titleMedium)
@@ -134,12 +136,12 @@ fun BriefScreen(model: BriefModel, tracker: TrackerModel, onSettings: () -> Unit
                 }
             }
         }
-        if (s == null) {
-            item { Muted("La sintesi testuale comparirà quando il brief inizierà a salvare il suo riepilogo (modifica al plugin da installare).") }
+        if (native == null) {
+            item { Muted("La versione nativa completa del brief comparirà quando il brief inizierà a salvare i suoi dati (modifica al plugin da installare). Intanto apri il brief completo qui sotto.") }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = { full = true }, enabled = st.html != null, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Apri il brief completo") }
+                Button(onClick = { full = true }, enabled = st.html != null, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(if (native != null) "Apri la versione web del brief" else "Apri il brief completo") }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = { full = true }, enabled = st.html != null, modifier = Modifier.weight(1f).height(44.dp)) { Text("PDF") }
                     OutlinedButton(onClick = model::openXlsx, enabled = !st.xlsxBusy, modifier = Modifier.weight(1f).height(44.dp)) {

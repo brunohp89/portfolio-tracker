@@ -48,6 +48,8 @@
  *                            products each one supports; links nothing and uses no Item
  *   GET  /brief/summary      newest portfolio_brief_summary.json (key figures and short text written by
  *                            the brief for the Android app); 404 until the brief writes one
+ *   GET  /brief/data         newest portfolio_brief_data.json: every section of the brief as data, for the
+ *                            Android app's native Brief tab; 404 until the brief writes one
  *   GET  /brief/xlsx         the newest "Portfolio_Data_*" Google Sheet of the folder, exported as .xlsx
  *   GET  /transactions/recent?days=  new transactions of every account of /wallet over the last days
  *                            (default 14, max 30), with stable ids, for the Android app's notifications
@@ -74,6 +76,7 @@ const ROUTES = {
   "/snapshot": { envName: "SNAPSHOT_NAME", fallback: "portfolio_tracker_snapshot.json", type: "application/json; charset=utf-8", json: true },
   "/brief": { envName: "BRIEF_NAME", fallback: "portfolio_brief.html", type: "text/html; charset=utf-8", json: false },
   "/brief/summary": { envName: "BRIEF_SUMMARY_NAME", fallback: "portfolio_brief_summary.json", type: "application/json; charset=utf-8", json: true },
+  "/brief/data": { envName: "BRIEF_DATA_NAME", fallback: "portfolio_brief_data.json", type: "application/json; charset=utf-8", json: true },
 };
 const MAX_BYTES = 8 * 1024 * 1024;
 

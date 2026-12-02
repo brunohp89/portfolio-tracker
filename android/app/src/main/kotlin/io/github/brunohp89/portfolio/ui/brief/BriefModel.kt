@@ -25,6 +25,9 @@ data class BriefState(
     val loadedAt: Long = 0,
     val xlsxBusy: Boolean = false,
     val xlsxError: String? = null,
+    /** Every section of the brief as data (portfolio_brief_data.json), when the brief writes it. */
+    val data: kotlinx.serialization.json.JsonObject? = null,
+    val dataMissing: Boolean = false,
 )
 
 /**
@@ -38,7 +41,8 @@ class BriefModel(private val scope: CoroutineScope, private val api: WorkerApi, 
     init {
         val html = app.cache.get("brief")
         val summary = app.cache.get("briefSummary")?.let { runCatching { AppJson.decodeFromString<BriefSummary>(it) }.getOrNull() }
-        _state.update { it.copy(html = html, htmlVersion = app.store.getString("brief.etag"), summary = summary) }
+        val data = app.cache.get("briefData")?.let { runCatching { AppJson.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject }.getOrNull() }
+        _state.update { it.copy(html = html, htmlVersion = app.store.getString("brief.etag"), summary = summary, data = data) }
         load()
     }
 
@@ -50,6 +54,19 @@ class BriefModel(private val scope: CoroutineScope, private val api: WorkerApi, 
         scope.launch {
             _state.update { it.copy(loading = true, error = null) }
             try {
+                try {
+                    val res = api.briefData(if (_state.value.data != null) app.store.getString("briefData.etag") else null)
+                    if (res != null) {
+                        val obj = AppJson.parseToJsonElement(res.first) as? kotlinx.serialization.json.JsonObject
+                        if (obj != null) {
+                            app.cache.put("briefData", res.first)
+                            app.store.putString("briefData.etag", res.second)
+                            _state.update { it.copy(data = obj, dataMissing = false) }
+                        }
+                    }
+                } catch (e: io.github.brunohp89.portfolio.data.WorkerException) {
+                    if (e.status == 404) _state.update { it.copy(dataMissing = true) } else throw e
+                }
                 val summary = runCatching { api.briefSummary() }.getOrNull()
                 if (summary != null) app.cache.put("briefSummary", AppJson.encodeToString(summary))
                 val res = api.brief(if (_state.value.html != null) _state.value.htmlVersion else null)
