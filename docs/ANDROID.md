@@ -80,8 +80,7 @@ times a day, so "new" means "new since Plaid's last refresh", not real time.
 | `tracker` | Market data (Yahoo through the proxy, Coinbase) and live prices (WebSockets, polling) |
 | `notify` | Background check, channels, alert history |
 | `update` | GitHub Releases check, download and installer |
-| `ui` | Compose screens: lock and pairing, Tracker, Conti (with Plaid Link and editors), Brief (native sections and charts in `ui/charts`), Avvisi, Settings |
-| `assets/chart` | Chart page: Lightweight Charts 5.2.1 (copy of the PWA's `lightweight-charts.js`) and `chart.js`, served from `https://appassets.androidplatform.net` (WebViewAssetLoader); taps of the drawing tools reach the app through the `AppBridge` message channel, open only to that origin |
+| `ui` | Compose screens: lock and pairing, Tracker (its chart drawn natively in `ui/tracker/NativeChart.kt`: candles or line, $/%/log, indicators, markers, levels, deposits, trades, extra lines, ruler, pan and pinch), Conti (with Plaid Link and editors), Brief (native sections and charts in `ui/charts`), Avvisi, Settings |
 
 ## 5. Tests
 

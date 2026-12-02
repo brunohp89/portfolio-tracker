@@ -118,9 +118,6 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
     val crypto by model.cryptoStatus.collectAsState()
     val stocks by model.stocksStatus.collectAsState()
     var clock by remember { mutableStateOf(Nyse.countdown()) }
-    var chartError by remember { mutableStateOf<String?>(null) }
-    var chartDiag by remember { mutableStateOf<String?>(null) }
-    var showDiag by remember { mutableStateOf(false) }
     var pickSymbols by remember { mutableStateOf(false) }
     var editIndicators by remember { mutableStateOf(false) }
     var pendingTap by remember { mutableStateOf<ChartTap?>(null) }
@@ -132,12 +129,6 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
     if (pickSymbols && snap != null) {
         SymbolPicker(snap.positions, st.custom, onDone = { set -> pickSymbols = false; if (set.isNotEmpty()) model.setCustom(set) }, onDismiss = { pickSymbols = false })
     }
-    if (showDiag) AlertDialog(
-        onDismissRequest = { showDiag = false },
-        title = { Text("Diagnostica del grafico") },
-        text = { Text((chartDiag ?: "Nessun rapporto dalla pagina del grafico: la pagina non è partita.") + (chartError?.let { "\nErrore: $it" } ?: ""), style = MaterialTheme.typography.bodySmall) },
-        confirmButton = { TextButton(onClick = { showDiag = false }) { Text("Chiudi") } },
-    )
     if (editIndicators) IndicatorsDialog(st.indicators, onAdd = model::addIndicator, onRemove = model::removeIndicator, onDismiss = { editIndicators = false })
     pendingTap?.let { tap ->
         when (tap.tool) {
@@ -247,13 +238,9 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                 }
                 val panes = st.indicators.count { (it["type"] as? JsonPrimitive)?.content in setOf("rsi", "macd") }.coerceAtMost(2)
                 Box(Modifier.fillMaxWidth().height((300 + panes * 90).dp)) {
-                    ChartView(
+                    NativeChart(
                         st.chartPayload, st.chartVersion, live.lastBar, st.tool,
-                        onError = { chartError = it },
-                        onTap = { json ->
-                            if (json.contains("\"type\":\"diag\"")) chartDiag = json
-                            else parseTap(json)?.let { t -> if (t.tool != "erase" || t.hitKind != null) pendingTap = t }
-                        },
+                        onTap = { json -> parseTap(json)?.let { t -> if (t.tool != "erase" || t.hitKind != null) pendingTap = t } },
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (st.chartLoading) CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp), strokeWidth = 2.dp)
@@ -302,8 +289,6 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                 }
                 st.chartNote?.let { Muted(it) }
                 st.editNote?.let { n -> Row(verticalAlignment = Alignment.CenterVertically) { Muted(n, Modifier.weight(1f)); TextButton(onClick = model::clearEditNote) { Text("OK") } } }
-                chartError?.let { Text("Errore del grafico: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = { showDiag = true }, contentPadding = PaddingValues(0.dp)) { Text("Diagnostica del grafico", style = MaterialTheme.typography.labelSmall) }
             }
         }
         item { Kpis(live, st.scope, k, snap.benchmark?.weights?.keys?.joinToString("+")) }
