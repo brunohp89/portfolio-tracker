@@ -1634,6 +1634,39 @@ async function institutionInfo(env, institutionId) {
   return { institutionId, name: i.name || null, color: /^#[0-9a-f]{6}$/i.test(i.primary_color || "") ? i.primary_color : null, logo: typeof i.logo === "string" ? i.logo : null, at: Date.now() };
 }
 
+/**
+ * Banks Plaid does not list (its institution search covers PLAID_COUNTRY_CODES only) or lists without
+ * a logo: the logo is the bank's own site icon, fetched once and kept in PLAID_KV with the other logos. An account matches
+ * when its name contains every word of the entry.
+ */
+const WEB_LOGOS = [
+  { words: ["hype"], name: "Hype (Banca Sella)", url: "https://www.hype.it/favicon-96x96.png" },
+  // Plaid has these institutions but without a logo.
+  { words: ["chase"], name: "Chase", url: "https://www.chase.com/etc/designs/chase-ux/favicon-120.png" },
+  { words: ["wells", "fargo"], name: "Wells Fargo", url: "https://www17.wellsfargomedia.com/assets/images/icons/apple-touch-icon_120x120.png" },
+];
+
+async function webLogo(store, entry, now) {
+  store.web = store.web || {};
+  const cur = store.web[entry.url];
+  if (cur && (cur.logo ? now - (cur.at || 0) < LOGO_REFRESH_MS : now - (cur.at || 0) < LOGO_RETRY_MS)) {
+    return { info: cur.logo ? { name: entry.name, color: null, logo: cur.logo } : null, changed: false };
+  }
+  let logo = null;
+  try {
+    const res = await fetch(entry.url, { signal: AbortSignal.timeout(PLAID_CALL_TIMEOUT_MS) });
+    const type = res.headers.get("content-type") || "";
+    const buf = res.ok && /^image\/png/.test(type) ? new Uint8Array(await res.arrayBuffer()) : null;
+    if (buf && buf.length > 0 && buf.length <= 64 * 1024) {
+      let bin = "";
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      logo = btoa(bin);
+    }
+  } catch { /* try again next week */ }
+  store.web[entry.url] = logo ? { logo, at: now } : { logo: null, at: now };
+  return { info: logo ? { name: entry.name, color: null, logo } : null, changed: true };
+}
+
 /** Words of an account name that are worth searching (letters only, 3+ chars). */
 const nameWords = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/[^a-z]+/).filter((w) => w.length >= 3);
 
@@ -1668,13 +1701,22 @@ async function accountLogos(env, ctx) {
   for (const a of summary.accounts) {
     const manual = store.byAccount[a.id] || (a.walletId && store.byAccount[a.walletId]);
     if (manual && manual.manual) { const p = pick(manual); if (p) logos[a.id] = p; continue; }
-    if (a.itemId && store.byItem[a.itemId]) { const p = pick(store.byItem[a.itemId]); if (p) logos[a.id] = p; continue; }
+    // A Plaid institution with its logo wins; one without a logo falls back to the bank's site icon.
+    const plaidInfo = a.itemId && store.byItem[a.itemId] ? pick(store.byItem[a.itemId]) : null;
+    if (plaidInfo && plaidInfo.logo) { logos[a.id] = plaidInfo; continue; }
+    const words = new Set([...nameWords(a.originalName || a.name), ...nameWords(plaidInfo && plaidInfo.name)]);
+    const web = WEB_LOGOS.find((e) => e.words.every((x) => words.has(x)));
+    if (web) {
+      const r = await webLogo(store, web, now);
+      if (r.changed) changed = true;
+      if (r.info) { logos[a.id] = { ...r.info, name: (plaidInfo && plaidInfo.name) || r.info.name, color: (plaidInfo && plaidInfo.color) || null }; continue; }
+    }
+    if (a.itemId && store.byItem[a.itemId]) { if (plaidInfo) logos[a.id] = plaidInfo; continue; }
     if (a.source !== "wallet" || !a.bankSync) continue;
     let found = store.byAccount[a.id];
     if (!found || (!found.institutionId && now - (found.at || 0) >= LOGO_RETRY_MS)) {
       found = { institutionId: null, at: now };
       try {
-        const words = new Set(nameWords(a.originalName || a.name));
         const res = await plaidInstitutions(env, (a.originalName || a.name).slice(0, 80));
         const hit = res.institutions.find((i) => { const w = nameWords(i.name); return w.length && w.every((x) => words.has(x)); });
         if (hit) found = await institutionInfo(env, hit.id);

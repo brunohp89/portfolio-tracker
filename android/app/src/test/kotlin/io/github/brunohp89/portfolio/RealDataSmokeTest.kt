@@ -44,6 +44,8 @@ class RealDataSmokeTest {
         val labels = AppJson.decodeFromString<LabelsResponse>(File(dir, "labels.json").readText()).labels
         val snap = SnapshotParser.parse(File(dir, "snapshot.json").readText())
         println("snapshot: ${snap.positions.size} positions, history ${snap.history?.dates?.size} days, flows ${snap.flows?.keys?.size} accounts, benchmark ${snap.benchmark != null}, trades ${snap.trades?.size}")
+        val monefy = io.github.brunohp89.portfolio.ui.accounts.Monefy.compute(w, snap.flows?.get(labels.brokerKey ?: "broker"))
+        println("monefy: ${monefy?.total} rows=${monefy?.rows?.size} net=${monefy?.brokerNet}")
         for (scope in Scope.entries) {
             // The custom view gets the first market symbol, as a user would pick one.
             val custom = if (scope == Scope.CUSTOM) setOfNotNull(snap.positions.firstOrNull { it.isMarket }?.symbol) else emptySet()

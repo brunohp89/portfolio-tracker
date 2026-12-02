@@ -3,7 +3,13 @@
 // updateLast(json). Indicator math is the same as tracker.js (SMA, EMA seeded with SMA, Bollinger
 // with population SD, Wilder's RSI, MACD), so values match the PWA.
 'use strict';
-window.addEventListener('error', (e) => console.error(String(e.message || e)));
+window.addEventListener('error', (e) => { console.error(String(e.message || e)); showError(String(e.message || e)); });
+function showError(msg) {
+  const el = document.getElementById('empty');
+  if (!el) return;
+  el.textContent = 'Errore del grafico: ' + msg;
+  el.style.display = 'flex';
+}
 const LWC = window.LightweightCharts;
 const $ = (id) => document.getElementById(id);
 let theme = { bg: '#0F1115', text: '#9BA2AE', grid: '#1E222A', border: '#2A2F38', up: '#5CC197', down: '#EE8A78', accent: '#8FB0EA', fg: '#E8EAEE', legendBg: 'rgba(15,17,21,.72)' };
@@ -19,7 +25,7 @@ function ensureChart() {
   if (chart) return;
   chart = LWC.createChart($('chart'), {
     autoSize: true,
-    layout: { background: { type: 'solid', color: theme.bg }, textColor: theme.text, fontSize: 11, fontFamily: 'Inter, system-ui, sans-serif', attributionLogo: true },
+    layout: { background: { type: 'solid', color: theme.bg }, textColor: theme.text, fontSize: 11, fontFamily: 'Inter, system-ui, sans-serif', attributionLogo: true, panes: { separatorColor: theme.border } },
     grid: { vertLines: { color: theme.grid }, horzLines: { color: theme.grid } },
     rightPriceScale: { borderColor: theme.border, scaleMargins: { top: 0.14, bottom: 0.08 } },
     timeScale: { borderColor: theme.border, timeVisible: true, secondsVisible: false, rightOffset: 3 },
@@ -52,7 +58,7 @@ function applyTheme(t) {
   $('empty').style.color = theme.text;
   if (!chart) return;
   chart.applyOptions({
-    layout: { background: { type: 'solid', color: theme.bg }, textColor: theme.text },
+    layout: { background: { type: 'solid', color: theme.bg }, textColor: theme.text, panes: { separatorColor: theme.border } },
     grid: { vertLines: { color: theme.grid }, horzLines: { color: theme.grid } },
     rightPriceScale: { borderColor: theme.border },
     timeScale: { borderColor: theme.border },
@@ -179,12 +185,32 @@ function mainData() {
   return mainType === 'candle' ? bars : bars.map((b) => ({ time: b.time, value: b.close }));
 }
 
+/**
+ * Bars ready for Lightweight Charts: strictly increasing times and finite prices. Chart times are
+ * wall-clock times, so when the clocks go back (DST ends) two hours share one time; such bars are
+ * merged into one (first open, highest high, lowest low, last close). A repeated time makes the
+ * library fail on every paint and leave the chart empty.
+ */
+function cleanBars(raw) {
+  const out = [];
+  const rows = raw.filter((b) => Array.isArray(b) && b.slice(0, 5).every((x) => typeof x === 'number' && isFinite(x)))
+    .map((b, k) => ({ time: b[0], open: b[1], high: b[2], low: b[3], close: b[4], k }))
+    .sort((a, b) => a.time - b.time || a.k - b.k);
+  for (const r of rows) {
+    const last = out[out.length - 1];
+    if (last && last.time === r.time) { last.high = Math.max(last.high, r.high); last.low = Math.min(last.low, r.low); last.close = r.close; }
+    else out.push({ time: r.time, open: r.open, high: r.high, low: r.low, close: r.close });
+  }
+  return out;
+}
+
 /** Draws a payload: { type, bars: [[t,o,h,l,c]], from, indicators, markers, levels }. */
 function render(p, keepZoom) {
   if (typeof p === 'string') p = JSON.parse(p);
   payload = p;
   ensureChart();
-  bars = (p.bars || []).map((b) => ({ time: b[0], open: b[1], high: b[2], low: b[3], close: b[4] }));
+  bars = cleanBars(p.bars || []);
+  $('empty').textContent = 'Nessun dato';
   $('empty').style.display = bars.length ? 'none' : 'flex';
   const zoom = keepZoom || p.keepZoom ? chart.timeScale().getVisibleLogicalRange() : null;
   chart.priceScale('right').applyOptions({ mode: p.scale || 0 });
@@ -270,7 +296,7 @@ function zoomTo(from) {
 /** Live value: replaces or appends the last bar ({ time, close }). */
 function updateLast(b) {
   if (typeof b === 'string') b = JSON.parse(b);
-  if (!main || !bars.length || b == null) return;
+  if (!main || !bars.length || b == null || !isFinite(b.time) || !isFinite(b.close)) return;
   const last = bars[bars.length - 1];
   if (b.time < last.time) return;
   if (b.time === last.time) {

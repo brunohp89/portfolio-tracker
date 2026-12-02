@@ -108,8 +108,9 @@ private fun groups(w: WalletResponse): List<Group> {
 }
 
 @Composable
-fun AccountsScreen(model: AccountsModel, onSettings: () -> Unit) {
+fun AccountsScreen(model: AccountsModel, tracker: io.github.brunohp89.portfolio.ui.tracker.TrackerModel, onSettings: () -> Unit) {
     val st by model.state.collectAsState()
+    val tst by tracker.state.collectAsState()
     val uri = LocalUriHandler.current
     val w = st.wallet
     var pickLogoFor by remember { mutableStateOf<Row?>(null) }
@@ -169,6 +170,8 @@ fun AccountsScreen(model: AccountsModel, onSettings: () -> Unit) {
                     onPickLogo = { pickLogoFor = row }, onRename = { renameFor = row })
             }
         }
+        val brokerFlows = tst.snapshot?.flows?.get(tst.labels.brokerKey ?: "broker")
+        Monefy.compute(w, brokerFlows)?.let { r -> item(key = "monefy") { MonefyCard(r, tst.labels.broker ?: "broker") } }
         w.credit?.let { c ->
             item {
                 Muted("Utilizzo complessivo delle carte: ${Fmt.money(c.owed)} su ${Fmt.money(c.limit)} (${Fmt.pct((c.utilizationPct ?: 0.0) / 100, 1, signed = false)})")

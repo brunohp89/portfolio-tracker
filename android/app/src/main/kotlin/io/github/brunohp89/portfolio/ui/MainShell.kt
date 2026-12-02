@@ -166,7 +166,7 @@ fun MainShell(activity: MainActivity, api: WorkerApi, onDisconnect: () -> Unit) 
             } else {
                 when (current) {
                     Section.Tracker -> TrackerScreen(vm.tracker, vm.update, vm.accounts, openSettings)
-                    Section.Accounts -> AccountsScreen(vm.accounts, openSettings)
+                    Section.Accounts -> AccountsScreen(vm.accounts, vm.tracker, openSettings)
                     Section.Brief -> BriefScreen(vm.brief, vm.tracker, openSettings)
                     Section.Alerts -> AlertsScreen(openSettings)
                 }

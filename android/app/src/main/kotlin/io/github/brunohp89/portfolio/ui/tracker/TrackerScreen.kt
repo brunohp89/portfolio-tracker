@@ -208,7 +208,15 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                 val liq = acc.wallet?.let { liquidityUsd(it) }
                 if (liq != null && k != null) {
                     val nw = k.total + liq
-                    Muted("Patrimonio ${Fmt.money(nw)} · liquidità ${Fmt.money(liq)} · investito ${Fmt.pct(if (nw > 0) k.total / nw else null, 1, signed = false)}")
+                    // Net worth stands out: accent color, larger type; its parts follow on the next line.
+                    Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Patrimonio", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Fmt.money(nw), style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.primary)
+                    }
+                    Text(
+                        "liquidità ${Fmt.money(liq)} · investito ${Fmt.pct(if (nw > 0) k.total / nw else null, 1, signed = false)}",
+                        style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -317,14 +325,14 @@ private fun EsText(day: Double?, live: LiveView) {
     val es = live.es
     val m = PortfolioThemeExtras.market
     when {
-        es == null || es.es <= 0 -> Muted(if (live.esLoading) "ES in calcolo…" else "oggi")
+        es == null || es.es <= 0 -> Text(if (live.esLoading) "ES in calcolo…" else "oggi", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         day != null && day < 0 -> {
             val loss = -day
             val ratio = loss / es.es
             val color = if (ratio >= 1) m.down else if (loss >= es.var95) m.warn else MaterialTheme.colorScheme.onSurfaceVariant
-            Text("${(ratio * 100).toInt()}% dell'ES ${Fmt.money(-es.es)}", style = MaterialTheme.typography.bodySmall, color = color)
+            Text("${(ratio * 100).toInt()}% dell'ES ${Fmt.money(-es.es)}", style = MaterialTheme.typography.bodyLarge, color = color)
         }
-        else -> Muted("ES 95% " + Fmt.money(-es.es))
+        else -> Text("ES 95% " + Fmt.money(-es.es), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
