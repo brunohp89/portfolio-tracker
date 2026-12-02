@@ -83,6 +83,7 @@ fun BriefScreen(model: BriefModel, tracker: TrackerModel, onSettings: () -> Unit
         return
     }
 
+    var briefCur by rememberSaveable { mutableStateOf("usd") }
     val s = st.summary
     val snap = tr.snapshot
     LazyColumn(
@@ -105,7 +106,9 @@ fun BriefScreen(model: BriefModel, tracker: TrackerModel, onSettings: () -> Unit
             }
         }
         val native = st.data
-        if (native != null) briefSections(native)
+        val page = native?.get("page") as? kotlinx.serialization.json.JsonObject
+        if (native != null && page != null) briefPage(native, page, briefCur, { briefCur = it })
+        else if (native != null) briefSections(native)
         if (native == null) item {
             // Key figures: from the brief's summary when present, else from the snapshot the brief wrote.
             val value = s?.value ?: snap?.history?.get("value")?.lastOrNull { it != null }

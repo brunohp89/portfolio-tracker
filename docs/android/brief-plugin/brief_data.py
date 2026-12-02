@@ -4,7 +4,8 @@ native Brief tab (served by the Worker at GET /brief/data).
 Usage: python3 brief_data.py results.json OUT.json [--geo geo_cache.json]
 
 It imports render.py (from the same engine folder) so the figures, charts and tables are exactly
-the ones of the HTML brief; render.py writes its page to a throwaway file. Each section is built
+the ones of the HTML brief; render.py writes its page to a throwaway file, which brief_page.py
+turns into "page": the brief's texts, figures and full tables, section by section. Each section is built
 on its own: one that fails is left out and reported, the others are still written. The script
 always exits 0, so the nightly run never stops because of it.
 """
@@ -61,7 +62,7 @@ def build(results: str, geo: str | None) -> tuple[dict, list[str]]:
 
     R, pnl, rk, pj, mwr, val = RN.R, RN.pnl, RN.rk, RN.pj, RN.mwr, RN.val
     rows, total = RN.rows, RN.total
-    out: dict = {"v": 1, "asof": R.get("asof"), "generated": R.get("generated_utc")}
+    out: dict = {"v": 2, "asof": R.get("asof"), "generated": R.get("generated_utc")}
     failed: list[str] = []
 
     def section(name: str, fn: Callable[[], Any]) -> None:
@@ -226,6 +227,13 @@ def build(results: str, geo: str | None) -> tuple[dict, list[str]]:
                              "accrued": fin(c["mv"] - c["qty"]), "maturity": c.get("maturity")} for c in sorted(R["cd_list"], key=lambda c: c["maturity"])])
     section("crypto", lambda: [{"symbol": c["symbol"], "account": c.get("account"), "qty": fin(c["qty"], 8), "date": str(c.get("date", ""))[:10],
                                 "unit_cost": fin(c.get("unit_cost")), "address": short_address(c.get("address"))} for c in R.get("crypto_lots", R.get("crypto", []))])
+    def page():
+        # The page render.py has just written, as blocks: every text, figure and table of the brief.
+        import brief_page  # noqa: E402  (same engine folder)
+        with open(os.path.join(tmp, "page.html"), encoding="utf-8") as fh:
+            return brief_page.parse(fh.read())
+
+    section("page", page)
     section("notes", lambda: {"data": [IT.note(n) for n in R.get("data_notes", [])], "warnings": [IT.note(w) for w in R.get("warnings", [])],
                               "reconciliation": re.sub(r"<[^>]+>", "", RN.recon) or None,
                               "files": R.get("merge", {}).get("files")})

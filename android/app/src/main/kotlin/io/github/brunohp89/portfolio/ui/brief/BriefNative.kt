@@ -233,59 +233,73 @@ private fun DodSection(t: JsonElement) {
     }
 }
 
-/** Calendar of daily returns, month by month (last 12 months), coloured by size and sign; tap a day. */
+/** Calendar of daily returns, month by month (12 at a time, back to the start), coloured by size and sign; tap a day. */
 @Composable
 private fun CalendarSection(c: JsonObject) {
+    Section("Calendario dei rendimenti", startOpen = false) { CalendarGrid(c) }
+}
+
+@Composable
+internal fun CalendarGrid(c: JsonObject) {
     val series = listOf("total" to "Totale", "ameriprise" to "Broker", "crypto" to "Crypto").filter { c[it.first] != null }
     var which by rememberSaveable { mutableStateOf("total") }
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    var page by rememberSaveable { mutableStateOf(0) }
     val start = runCatching { LocalDate.parse(c["start"].s()) }.getOrNull() ?: return
     val s = c[which]
     val ret = s["ret"].dl(); val pnl = s["pnl"].dl()
     fun at(d: LocalDate): Pair<Double?, Double?> { val i = (d.toEpochDay() - start.toEpochDay()).toInt(); return ret.getOrNull(i) to pnl.getOrNull(i) }
     val end = start.plusDays((ret.size - 1).toLong())
-    val months = (0 until 12).map { YearMonth.from(end).minusMonths(11L - it) }
+    val totalMonths = ((YearMonth.from(end).year - YearMonth.from(start).year) * 12 + YearMonth.from(end).monthValue - YearMonth.from(start).monthValue + 1).coerceAtLeast(1)
+    val pages = (totalMonths + 11) / 12
+    val last = YearMonth.from(end).minusMonths(12L * page)
+    val months = (0 until 12).map { last.minusMonths(11L - it) }.filter { !it.isBefore(YearMonth.from(start)) }
     val m = PortfolioThemeExtras.market
     val neutral = MaterialTheme.colorScheme.surfaceContainerHigh
-    Section("Calendario dei rendimenti", startOpen = false) {
-        if (series.size > 1) Segmented(series, which, { which = it; picked = null }, Modifier.fillMaxWidth())
-        Muted(picked?.let { iso -> val (r, p) = at(LocalDate.parse(iso)); dayLabel(iso) + ": " + (r?.let { pct(it, 2) } ?: "mercato chiuso") + (p?.let { " · " + sUsd(it) } ?: "") } ?: "Tocca un giorno per vedere rendimento e P&L.")
-        for (row in months.chunked(3)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (ym in row) {
-                    val days = (1..ym.lengthOfMonth()).map { ym.atDay(it) }
-                    val mret = days.mapNotNull { at(it).first }.fold(1.0) { acc, r -> acc * (1 + r) } - 1
-                    Column(Modifier.weight(1f)) {
-                        Text("${MONTHS[ym.monthValue - 1]} ${ym.year % 100}", style = MaterialTheme.typography.labelSmall)
-                        Text(pct(mret), style = MaterialTheme.typography.labelSmall, color = signColor(mret))
-                        Canvas(Modifier.fillMaxWidth().aspectRatio(7f / 6f).pointerInput(ym, which) {
-                            detectTapGestures { o ->
-                                val cw = size.width / 7f; val ch = size.height / 6f
-                                val first = ym.atDay(1).dayOfWeek.value - 1
-                                val idx = (o.y / ch).toInt() * 7 + (o.x / cw).toInt() - first + 1
-                                if (idx in 1..ym.lengthOfMonth()) picked = ym.atDay(idx).toString()
-                            }
-                        }) {
+    if (series.size > 1) Segmented(series, which, { which = it; picked = null }, Modifier.fillMaxWidth())
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { page++ }, enabled = page < pages - 1) { Text("‹ Precedenti") }
+        Text(months.firstOrNull()?.let { "${MONTHS[it.monthValue - 1]} ${it.year} – ${MONTHS[months.last().monthValue - 1]} ${months.last().year}" } ?: "",
+            style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        TextButton(onClick = { page-- }, enabled = page > 0) { Text("Successivi ›") }
+    }
+    Muted(picked?.let { iso -> val (r, p) = at(LocalDate.parse(iso)); dayLabel(iso) + ": " + (r?.let { pct(it, 2) } ?: "mercato chiuso") + (p?.let { " · " + sUsd(it) } ?: "") } ?: "Tocca un giorno per vedere rendimento e P&L.")
+    for (row in months.chunked(3)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (ym in row) {
+                val days = (1..ym.lengthOfMonth()).map { ym.atDay(it) }
+                val mret = days.mapNotNull { at(it).first }.fold(1.0) { acc, r -> acc * (1 + r) } - 1
+                val mpnl = days.mapNotNull { at(it).second }.sum()
+                Column(Modifier.weight(1f)) {
+                    Text("${MONTHS[ym.monthValue - 1]} ${ym.year % 100}", style = MaterialTheme.typography.labelSmall)
+                    Text(pct(mret) + " · " + compact(mpnl), style = MaterialTheme.typography.labelSmall, color = signColor(mret), maxLines = 1)
+                    Canvas(Modifier.fillMaxWidth().aspectRatio(7f / 6f).pointerInput(ym, which) {
+                        detectTapGestures { o ->
                             val cw = size.width / 7f; val ch = size.height / 6f
                             val first = ym.atDay(1).dayOfWeek.value - 1
-                            for (d in days) {
-                                val pos = first + d.dayOfMonth - 1
-                                val r = at(d).first
-                                val color = when {
-                                    r == null -> neutral.copy(alpha = 0.35f)
-                                    r >= 0 -> lerp(neutral, m.up, (0.25f + min(1f, (r / 0.02).toFloat()) * 0.75f))
-                                    else -> lerp(neutral, m.down, (0.25f + min(1f, (abs(r) / 0.02).toFloat()) * 0.75f))
-                                }
-                                drawRoundRect(color, Offset((pos % 7) * cw + 1, (pos / 7) * ch + 1), Size(cw - 2, ch - 2), CornerRadius(3f, 3f))
-                                if (d.toString() == picked) drawRoundRect(Color.White, Offset((pos % 7) * cw + 1, (pos / 7) * ch + 1), Size(cw - 2, ch - 2), CornerRadius(3f, 3f), style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+                            val idx = (o.y / ch).toInt() * 7 + (o.x / cw).toInt() - first + 1
+                            if (idx in 1..ym.lengthOfMonth()) picked = ym.atDay(idx).toString()
+                        }
+                    }) {
+                        val cw = size.width / 7f; val ch = size.height / 6f
+                        val first = ym.atDay(1).dayOfWeek.value - 1
+                        for (d in days) {
+                            val pos = first + d.dayOfMonth - 1
+                            val r = at(d).first
+                            val color = when {
+                                r == null -> neutral.copy(alpha = 0.35f)
+                                r >= 0 -> lerp(neutral, m.up, (0.25f + min(1f, (r / 0.02).toFloat()) * 0.75f))
+                                else -> lerp(neutral, m.down, (0.25f + min(1f, (abs(r) / 0.02).toFloat()) * 0.75f))
                             }
+                            drawRoundRect(color, Offset((pos % 7) * cw + 1, (pos / 7) * ch + 1), Size(cw - 2, ch - 2), CornerRadius(3f, 3f))
+                            if (d.toString() == picked) drawRoundRect(Color.White, Offset((pos % 7) * cw + 1, (pos / 7) * ch + 1), Size(cw - 2, ch - 2), CornerRadius(3f, 3f), style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
                         }
                     }
                 }
             }
         }
-        Muted("Colore più intenso = movimento più grande (pieno da ±2% in su).")
     }
+    Muted("Colore più intenso = movimento più grande (pieno da ±2% in su). Grigio: mercato chiuso.")
 }
 
 @Composable
@@ -525,5 +539,74 @@ private fun NotesSection(n: JsonObject) {
         n["data"].sl().forEach { Muted("• $it") }
         n["reconciliation"].s()?.let { Muted(it) }
         n["files"].o()?.let { f -> Muted("Export letti: " + f.entries.joinToString(", ") { (k, v) -> "$k (${v.d()?.toInt()} righe)" }) }
+    }
+}
+
+/** A chart of the brief drawn natively, by the key the page gives it ([cur] picks the currency where it matters). */
+@Composable
+internal fun BriefChart(key: String, d: JsonObject, cur: String?) {
+    val charts = d["charts"]
+    val c = MaterialTheme.colorScheme
+    val m = PortfolioThemeExtras.market
+    val total = d["summary"]["total"].d()
+    when (key) {
+        "timeline" -> charts["timeline"]?.let { t ->
+            Legend(listOf("Valore del portafoglio" to c.primary, "Contributi netti" to c.onSurfaceVariant))
+            LineChart(t["keys"].sl(), listOf(LineSeries("Valore", t["value"].dl(), c.primary, fill = true), LineSeries("Versati", t["contrib"].dl(), c.onSurfaceVariant, 1.5f, dashed = true)), keyFmt = ::dayLabel, zeroBased = true)
+        }
+        "dod" -> charts["dod"]?.let { t ->
+            var days by rememberSaveable { mutableStateOf((t["default_days"].d()?.toInt() ?: 60).toString()) }
+            val keys = t["keys"].sl(); val ret = t["ret"].dl()
+            val k = (days.toIntOrNull() ?: 60).coerceAtMost(keys.size)
+            ChipRow(listOf("20" to "20 g", "60" to "60 g", "120" to "6 mesi", "250" to "1 anno"), days, { days = it })
+            BarChart(keys.takeLast(k), ret.takeLast(k), m.up, m.down, yFmt = { Fmt.pct(it, 1) }, keyFmt = ::dayLabel)
+        }
+        "calendar" -> d["calendar"].o()?.let { CalendarGrid(it) }
+        "bench" -> charts["bench"]?.let { chart ->
+            val palette = listOf(c.primary, m.warn, c.onSurfaceVariant, m.up)
+            val series = chart["series"].a().mapIndexed { i, s -> LineSeries(s["name"].s() ?: "", s["values"].dl(), palette[i % palette.size], if (i == 0) 2.2f else 1.5f) }
+            Legend(series.map { it.name to it.color })
+            LineChart(chart["keys"].sl(), series, keyFmt = ::dayLabel, zeroBased = true)
+        }
+        "waterfall" -> d["waterfall"]?.let { w ->
+            val steps = w.a().map { Triple(it.at(0).s() ?: "", it.at(1).d() ?: 0.0, it.at(2).s() == "base") }
+            WaterfallChart(steps, c.primary, m.up, m.down, fmt = { compact(it) })
+        }
+        "contrib" -> charts["contrib"]?.let { chart ->
+            val keys = chart["keys"].sl()
+            val eur = cur == "eur"
+            val am = chart[if (eur) "am_eur" else "am"].dl(); val cr = chart[if (eur) "cr_eur" else "cr"].dl()
+            Legend(listOf("Da banca ad Ameriprise" to c.primary, "Crypto investite" to m.warn, "Da Ameriprise a banca" to m.down))
+            StackedBarChart(keys, keys.indices.map { listOf(am[it] ?: 0.0, cr[it] ?: 0.0) }, listOf(c.primary, m.warn), listOf("Broker", "Crypto"),
+                keyFmt = ::monthLabel, negative = m.down, xLabel = { i, k -> if (k.substring(5, 7) == "01" || i == 0) k.take(4) else null })
+        }
+        "lots" -> d["lots"].o()?.let { l ->
+            val lots = l["lots"].a()
+            val field = if (cur == "eur") "pct_eur" else "pct"
+            BarChart(lots.map { it["date"].s() ?: "" }, lots.map { it[field].d() }, m.up, m.down, yFmt = { Fmt.pct(it, 0) }, keyFmt = ::dayLabel,
+                xLabel = { i, k -> if (i == 0 || k.take(4) != (lots.getOrNull(i - 1)?.get("date").s() ?: "").take(4)) k.take(4) else null })
+        }
+        "alloc" -> d["allocation"].a().takeIf { it.isNotEmpty() }?.let { items ->
+            HBars(items.map { val v = it.at(1).d() ?: 0.0; Triple(it.at(0).s() ?: "", v, usd(v) + " · " + pctU(ratio(v, total))) }, c.primary)
+        }
+        "income" -> charts["income"]?.let { t ->
+            val keys = t["keys"].sl()
+            val div = t["div"].dl(); val cgd = t["cgd"].dl(); val int = t["int"].dl(); val fees = t["fees"].dl()
+            Legend(listOf("Dividendi" to c.primary, "Distribuzioni di plusvalenze" to m.up, "Interessi" to m.warn, "Commissioni" to m.down))
+            StackedBarChart(keys, keys.indices.map { listOf(div[it] ?: 0.0, cgd[it] ?: 0.0, int[it] ?: 0.0, -(fees[it] ?: 0.0)) }, listOf(c.primary, m.up, m.warn, m.down),
+                listOf("Div", "Distr", "Int", "Comm"), keyFmt = { it.take(4) }, xLabel = { _, k -> k.take(4) }, negative = m.down)
+        }
+        "hist" -> charts["hist"]?.let { hist ->
+            HistogramChart(hist["counts"].a().map { it.d()?.toInt() ?: 0 }, hist["edges"].dl().map { it ?: 0.0 }, hist["var"].d(), c.primary.copy(alpha = 0.7f), m.down, m.warn)
+            Muted("Barre rosse: giorni oltre il VaR 95%. Linea: VaR 95% a 1 giorno.")
+        }
+        "var" -> d["risk"]["component"].a().takeIf { it.isNotEmpty() }?.let { comp ->
+            HBars(comp.map { val v = it["cvar"].d() ?: 0.0; Triple(it["symbol"].s() ?: "", maxOf(v, 0.0), usd(v) + " · " + pctU(it["share"].d()) + " · vol " + pctU(it["vol_ann"].d(), 0)) }, m.warn)
+        }
+        "fan" -> charts["fan"]?.let { fan ->
+            Muted("Senza nuovi versamenti: mediana, 25–75% e 5–95%.")
+            FanChart(fan["keys"].sl(), fan["band"].a().map { it.dl() }, c.primary.copy(alpha = 0.15f), c.primary.copy(alpha = 0.3f), c.primary)
+        }
+        else -> {}
     }
 }

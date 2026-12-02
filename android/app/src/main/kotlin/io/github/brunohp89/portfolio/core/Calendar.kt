@@ -11,7 +11,7 @@ import java.time.temporal.TemporalAdjusters
 
 /** Bars of 4 hours or more follow local wall-clock time (daily from midnight, weekly from Monday), as in tracker.js. */
 object Buckets {
-    fun start(t: Long, sec: Long, zone: ZoneId = ZoneId.systemDefault()): Long {
+    fun start(t: Long, sec: Long, zone: ZoneId = AppZone.zone): Long {
         if (sec < 14_400) return Math.floorDiv(t, sec) * sec
         val z = Instant.ofEpochSecond(t).atZone(zone)
         val s: ZonedDateTime = when (sec) {
@@ -23,15 +23,25 @@ object Buckets {
     }
 
     /** Lightweight Charts draws times as UTC: shift to the wall clock so axes show local hours and dates. */
-    fun chartTime(t: Long, zone: ZoneId = ZoneId.systemDefault()): Long = t + zone.rules.getOffset(Instant.ofEpochSecond(t)).totalSeconds
+    fun chartTime(t: Long, zone: ZoneId = AppZone.zone): Long = t + zone.rules.getOffset(Instant.ofEpochSecond(t)).totalSeconds
 
-    fun localMidnight(nowSec: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
+    fun localMidnight(nowSec: Long, zone: ZoneId = AppZone.zone): Long =
         Instant.ofEpochSecond(nowSec).atZone(zone).toLocalDate().atStartOfDay(zone).toEpochSecond()
 
-    fun localDay(iso: String, zone: ZoneId = ZoneId.systemDefault()): Long = LocalDate.parse(iso.take(10)).atStartOfDay(zone).toEpochSecond()
+    fun localDay(iso: String, zone: ZoneId = AppZone.zone): Long = LocalDate.parse(iso.take(10)).atStartOfDay(zone).toEpochSecond()
 }
 
 /** NYSE regular session with holidays and 13:00 early closes, derived from the exchange's rules (tracker.js nyseCalendar). */
+/** Time zone of the app's charts and dates: the phone's, or the one chosen in Settings. */
+object AppZone {
+    @Volatile var zone: ZoneId = ZoneId.systemDefault()
+        private set
+
+    fun set(id: String?) {
+        zone = id?.takeIf { it.isNotBlank() }?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneId.systemDefault()
+    }
+}
+
 object Nyse {
     val NY: ZoneId = ZoneId.of("America/New_York")
     private val cache = HashMap<Int, Pair<Map<LocalDate, String>, Map<LocalDate, String>>>()
@@ -89,6 +99,13 @@ object Nyse {
     }
 
     /** "NYSE chiude tra 1h 05m" / "NYSE apre tra 2g 16h". */
+    /** Market of a position kind (tracker.js marketStatus): crypto always open, CDs and cash none, else the NYSE. */
+    fun marketOf(kind: String?, now: Instant = Instant.now()): Boolean? = when (kind) {
+        "crypto" -> true
+        "static" -> null
+        else -> isOpen(now)
+    }
+
     fun countdown(now: Instant = Instant.now()): String {
         val z = now.atZone(NY)
         if (isOpen(now)) {

@@ -13,7 +13,7 @@ function showError(msg) {
 const LWC = window.LightweightCharts;
 const $ = (id) => document.getElementById(id);
 let theme = { bg: '#0F1115', text: '#9BA2AE', grid: '#1E222A', border: '#2A2F38', up: '#5CC197', down: '#EE8A78', accent: '#8FB0EA', fg: '#E8EAEE', legendBg: 'rgba(15,17,21,.72)' };
-let chart = null, main = null, mainType = null, markersApi = null, priceLines = [], indSeries = [];
+let chart = null, main = null, mainType = null, markersApi = null, priceLines = [], indSeries = [], overlaySeries = [];
 let bars = [], payload = null, startClose = null;
 
 const usd = (v) => (v < 0 ? '−$' : '$') + Math.abs(v).toLocaleString('it-IT', { maximumFractionDigits: Math.abs(v) < 100 ? 2 : 0 });
@@ -171,6 +171,27 @@ function drawIndicators(list, scale) {
   }
 }
 
+/** Extra lines on the price pane: the view's real value, the net contributions ({name, color, dashed, points: [[t, v]]}). */
+function drawLines(list) {
+  for (const s of overlaySeries) chart.removeSeries(s);
+  overlaySeries = [];
+  for (const l of list) {
+    const pts = (l.points || []).filter((x) => Array.isArray(x) && isFinite(x[0]) && isFinite(x[1])).sort((a, b) => a[0] - b[0]);
+    const data = [];
+    for (const [t, v] of pts) { if (data.length && data[data.length - 1].time === t) data[data.length - 1].value = v; else data.push({ time: t, value: v }); }
+    if (data.length < 2) continue;
+    const opts = {
+      color: /^#[0-9a-f]{6}$/i.test(l.color) ? l.color : theme.text, lineWidth: l.dashed ? 1 : 2,
+      lineStyle: l.dashed ? LWC.LineStyle.Dashed : LWC.LineStyle.Solid, priceLineVisible: false, lastValueVisible: !!l.dashed,
+      title: l.dashed ? (l.name || '') : '', crosshairMarkerVisible: false, priceFormat: usdFormat,
+    };
+    if (l.dashed) opts.autoscaleInfoProvider = () => null; // do not squash the value scale
+    const s = chart.addSeries(LWC.LineSeries, opts);
+    s.setData(data);
+    overlaySeries.push(s);
+  }
+}
+
 function makeMain(type) {
   if (main && mainType === type) return;
   if (main) { chart.removeSeries(main); main = null; markersApi = null; priceLines = []; }
@@ -218,6 +239,7 @@ function render(p, keepZoom) {
   makeMain(p.type === 'line' ? 'line' : 'candle');
   main.setData(mainData());
   drawIndicators(p.indicators, p.scale || 0);
+  drawLines(p.lines || []);
   // Markers (shared with the PWA through the Worker) and the view's deposits and withdrawals.
   const kfmt = (v) => (v >= 0 ? '+' : '−') + (Math.abs(v) >= 1000 ? (Math.abs(v) / 1000).toFixed(1).replace('.', ',') + 'k' : Math.round(Math.abs(v)));
   tradesByTime = new Map();

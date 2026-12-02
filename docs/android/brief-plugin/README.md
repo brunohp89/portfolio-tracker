@@ -7,19 +7,25 @@ The brief writes two files to the Drive folder "Portfolio", which the Worker ser
 
 | File | Route | Script | Used for |
 |---|---|---|---|
-| `portfolio_brief_data.json` | `GET /brief/data` | `brief_data.py` | the native Brief tab |
+| `portfolio_brief_data.json` | `GET /brief/data` | `brief_data.py` (with `brief_page.py`) | the native Brief tab |
 | `portfolio_brief_summary.json` | `GET /brief/summary` | `brief_summary.py` | the "Brief pronto" notification |
 
 Both routes answer 404 until the files exist; the app then shows the HTML brief.
 
 `brief_data.py` imports the engine's `render.py`, so every figure is exactly the HTML brief's. Each
 section is built on its own (a failing one is reported and left out) and the script always exits 0.
-Crypto wallet addresses are shortened and transaction ids left out. Tested on 2026-12-02 against a
-real run of the engine (0.13.0): all sections written, about 250 KB.
+Crypto wallet addresses are shortened and transaction ids left out.
+
+Since data version 2 the file also carries `page`: `brief_page.py` reads the HTML page render.py has
+just written and turns it into blocks (key figure cards in USD and EUR, every paragraph, the stats
+lists, every table with all its columns and rows, the folded tables, the notes and the world map's
+shapes), so the app shows the brief one to one. Charts stay native in the app: the page only marks
+where each one goes. Tested on 2026-12-02 against a real run of the engine (0.13.0): all sections
+written, about 460 KB (served compressed).
 
 ## Install
 
-1. Copy `brief_data.py` and `brief_summary.py` into the plugin at `skills/daily-brief/scripts/engine/`.
+1. Copy `brief_data.py`, `brief_page.py` and `brief_summary.py` into the plugin at `skills/daily-brief/scripts/engine/`.
 2. Add this step to `skills/daily-brief/SKILL.md`, after step 10 (brief app page), and bump the
    plugin version:
 

@@ -58,7 +58,7 @@ object Fmt {
     private val weekdayFmt = DateTimeFormatter.ofPattern("EEEE d MMM", it)
 
     /** "oggi 14:05", "ieri", "3 dic" for an ISO instant or date. */
-    fun whenShort(iso: String?, zone: ZoneId = ZoneId.systemDefault()): String {
+    fun whenShort(iso: String?, zone: ZoneId = io.github.brunohp89.portfolio.core.AppZone.zone): String {
         if (iso.isNullOrBlank()) return "—"
         val today = LocalDate.now(zone)
         val instant = parseInstant(iso)
@@ -78,7 +78,7 @@ object Fmt {
         }
     }
 
-    fun time(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String = timeFmt.format(instant.atZone(zone))
+    fun time(instant: Instant, zone: ZoneId = io.github.brunohp89.portfolio.core.AppZone.zone): String = timeFmt.format(instant.atZone(zone))
 
     fun weekday(date: LocalDate): String = weekdayFmt.format(date)
 

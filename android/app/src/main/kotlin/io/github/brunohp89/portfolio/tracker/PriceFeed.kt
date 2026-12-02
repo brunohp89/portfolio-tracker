@@ -37,7 +37,7 @@ enum class FeedStatus { OFF, CONNECTING, OK, ERROR }
  * the US market window open, every 10 minutes otherwise. Also keeps the day's reference prices
  * (price at local midnight) for the day change.
  */
-class PriceFeed(private val scope: CoroutineScope, private val market: MarketData) {
+class PriceFeed(private val scope: CoroutineScope, private val market: MarketData, private val pollSec: Int = 30) {
     private val json = Json { ignoreUnknownKeys = true }
     private val live = ConcurrentHashMap<String, LivePrice>()
     private val barLast = ConcurrentHashMap<String, Pair<Long, Double>>()
@@ -59,6 +59,13 @@ class PriceFeed(private val scope: CoroutineScope, private val market: MarketDat
     private var fhSocket: WebSocket? = null
     private val jobs = java.util.concurrent.CopyOnWriteArrayList<Job>()
     private var dirty = false
+
+    /** Where the price of [p] comes from now (tracker.js row "Fonte"): live, Yahoo, snapshot or fisso. */
+    fun sourceOf(p: Position): String = if (!p.isMarket) "fisso" else when (live[p.symbol]?.src) {
+        null -> "snapshot"
+        "poll" -> "Yahoo"
+        else -> "live"
+    }
 
     fun priceOf(p: Position): Double {
         val lv = live[p.symbol]; val bl = barLast[p.symbol]
@@ -157,7 +164,7 @@ class PriceFeed(private val scope: CoroutineScope, private val market: MarketDat
     private suspend fun pollLoop() {
         while (scope.isActive) {
             pollOnce()
-            delay(if (Nyse.isUsWindow()) 30_000L else 600_000L)
+            delay(if (Nyse.isUsWindow()) pollSec.coerceAtLeast(10) * 1000L else 600_000L)
         }
     }
 

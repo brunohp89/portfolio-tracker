@@ -34,6 +34,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.time.LocalDate
@@ -55,7 +56,7 @@ private const val MAX_START = 1_420_070_400L // 2015-01-01 UTC
 private const val INTRADAY_DAYS = 366L
 private const val INTRADAY_MAX_DAYS = 729L
 
-data class PositionRow(val p: Position, val price: Double, val value: Double, val dayPct: Double?, val pnl: Double, val weight: Double)
+data class PositionRow(val p: Position, val price: Double, val value: Double, val dayPct: Double?, val pnl: Double, val weight: Double, val dayUsd: Double? = null, val source: String = "")
 
 data class TrackerState(
     val snapshot: Snapshot? = null,
@@ -79,6 +80,12 @@ data class TrackerState(
     val scaleMode: Int = 0,
     val showFlows: Boolean = true,
     val showTrades: Boolean = true,
+    /** CDs and cash in the view's value (tracker.js includeStatic; crypto has none). */
+    val includeStatic: Boolean = true,
+    /** "Valore reale" line over today's positions (positions mode). */
+    val showReal: Boolean = true,
+    /** "Versamenti" line of the net contributions (Storico reale, Tutto). */
+    val showContrib: Boolean = true,
     /** Drawing tool in use: null, "ruler", "marker", "level", "erase". */
     val tool: String? = null,
     val indicators: List<JsonObject> = emptyList(),
@@ -99,6 +106,10 @@ data class LiveView(
     val es: io.github.brunohp89.portfolio.core.Risk.Es? = null,
     val esLoading: Boolean = false,
     val closed: List<io.github.brunohp89.portfolio.core.ClosedLine> = emptyList(),
+    /** Realized P&L of the view (tracker.js scopeRealized), null when the snapshot has none. */
+    val realized: Double? = null,
+    /** Change over the chart's period: (amount, share, label). */
+    val period: Triple<Double, Double, String>? = null,
 )
 
 class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi, private val app: PortfolioApplication) {
@@ -131,6 +142,9 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                 scaleMode = store.getString("tracker.scale")?.toIntOrNull() ?: 0,
                 showFlows = store.getString("tracker.flows") != "false",
                 showTrades = store.getString("tracker.trades") != "false",
+                includeStatic = store.getString("tracker.static") != "false",
+                showReal = store.getString("tracker.realLine") != "false",
+                showContrib = store.getString("tracker.contribLine") != "false",
             )
         }
         val iv = _state.value.interval
@@ -182,9 +196,10 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         val same = _state.value.snapshot?.let { it.asof == snap.asof && it.positions == snap.positions } == true
         _state.update { it.copy(snapshot = snap, brokerName = it.labels.broker ?: "Broker") }
         if (same && !fromCache && running) { rebuild(); return }
-        market = MarketData(snap.proxy)
+        val cfg = store.settings.value
+        market = MarketData(cfg.proxyOverride.ifBlank { null } ?: snap.proxy)
         feed.stop()
-        feed = PriceFeed(scope, market)
+        feed = PriceFeed(scope, market, cfg.pollSec)
         if (running || !fromCache) startFeed()
         rebuild()
         loadRisk()
@@ -215,7 +230,8 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
     private fun startFeed() {
         val snap = _state.value.snapshot ?: return
         running = true
-        val finnhub = if (store.settings.value.finnhubEnabled) snap.finnhub else null
+        val cfg = store.settings.value
+        val finnhub = if (cfg.finnhubEnabled) cfg.finnhubKeyOverride.ifBlank { null } ?: snap.finnhub else null
         feed.start(snap.positions, snap.benchmark?.weights?.keys?.toList().orEmpty(), finnhub)
         tickJob?.cancel()
         tickJob = scope.launch { feed.tick.collect { recompute() } }
@@ -258,6 +274,10 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
     }
 
     fun setScale(mode: Int) { store.putString("tracker.scale", mode.toString()); _state.update { it.copy(scaleMode = mode) }; rebuildPayloadOnly(keepZoom = true) }
+
+    fun setIncludeStatic(on: Boolean) { store.putString("tracker.static", on.toString()); _state.update { it.copy(includeStatic = on) }; recompute(); rebuild() }
+    fun setShowReal(on: Boolean) { store.putString("tracker.realLine", on.toString()); _state.update { it.copy(showReal = on) }; rebuildPayloadOnly(keepZoom = true) }
+    fun setShowContrib(on: Boolean) { store.putString("tracker.contribLine", on.toString()); _state.update { it.copy(showContrib = on) }; rebuildPayloadOnly(keepZoom = true) }
 
     fun setShowTrades(on: Boolean) { store.putString("tracker.trades", on.toString()); _state.update { it.copy(showTrades = on) }; rebuildPayloadOnly(keepZoom = true) }
     fun setShowFlows(on: Boolean) { store.putString("tracker.flows", on.toString()); _state.update { it.copy(showFlows = on) }; rebuildPayloadOnly(keepZoom = true) }
@@ -358,6 +378,20 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
 
     fun setCandles(on: Boolean) { store.putString("tracker.candles", on.toString()); _state.update { it.copy(candles = on) }; rebuildPayloadOnly() }
 
+    private var pricesConfig: List<Any> = store.settings.value.let { listOf(it.timeZone, it.proxyOverride, it.finnhubKeyOverride, it.pollSec, it.finnhubEnabled) }
+
+    /** Settings that change prices or times (zone, proxy, Finnhub, polling): restarts the feed and redraws. */
+    fun pricesSettingsChanged() {
+        val cfg = store.settings.value
+        val now = listOf(cfg.timeZone, cfg.proxyOverride, cfg.finnhubKeyOverride, cfg.pollSec, cfg.finnhubEnabled)
+        if (now == pricesConfig) return
+        pricesConfig = now
+        _state.value.snapshot?.let { applySnapshot(it, fromCache = false) }
+    }
+
+    /** The snapshot as JSON (the PWA's "Esporta snapshot JSON"), or null when none is loaded. */
+    fun snapshotJson(): String? = app.cache.get("snapshot")
+
     fun setReal(on: Boolean) { store.putString("tracker.real", on.toString()); _state.update { it.copy(realValue = on) }; rebuild() }
 
     // ---------- live KPIs ----------
@@ -367,18 +401,22 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         return Metrics(snap, s.scope, brokerName, brokerKey, object : PriceSource {
             override fun price(p: Position) = feed.priceOf(p)
             override fun dayRef(p: Position) = feed.dayRefOf(p)
-        }, custom = s.custom)
+        }, includeStatic = s.includeStatic, custom = s.custom)
     }
 
     private fun recompute() {
         val m = metrics() ?: return
         val k = m.kpis()
         val twr = m.twr()
-        val rows = m.positions.map { p ->
+        val s = _state.value
+        val staticIn = s.includeStatic && s.scope != Scope.CRYPTO
+        // Rows of the view (CDs and cash only when they count), weights on the view's value (tracker.js renderTable).
+        val rows = m.positions.filter { it.isMarket || staticIn }.map { p ->
             val px = if (p.isMarket) feed.priceOf(p) else 0.0
             val value = if (p.isMarket) p.qty * px else p.value
             val ref = if (p.isMarket) feed.dayRefOf(p) ?: p.prev else null
-            PositionRow(p, px, value, if (ref != null && ref != 0.0) px / ref - 1 else null, value - p.cost, if (k.total != 0.0) value / k.total else 0.0)
+            PositionRow(p, px, value, if (ref != null && ref != 0.0) px / ref - 1 else null, value - p.cost, if (k.value != 0.0) value / k.value else 0.0,
+                if (ref != null && ref != 0.0) p.qty * (px - ref) else null, feed.sourceOf(p))
         }.sortedWith(compareByDescending<PositionRow> { it.p.isMarket }.thenByDescending { it.value })
         _live.value = LiveView(
             kpis = k,
@@ -392,7 +430,23 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
             es = esOf(m),
             esLoading = _live.value.esLoading,
             closed = m.closedLines().sortedByDescending { kotlin.math.abs(it.pnl) },
+            realized = m.realized(),
+            period = periodChange(),
         )
+    }
+
+    /** Change over the period shown (tracker.js updatePeriodKpi): first bar's open to the live value. */
+    private fun periodChange(): Triple<Double, Double, String>? {
+        val s = _state.value
+        val snap = s.snapshot ?: return null
+        if (lastBars.isEmpty()) return null
+        val from = rangeFrom(s, snap)?.let { Buckets.start(it, s.interval.sec) }
+        val i = from?.let { barIndexAtOrAfter(it).takeIf { j -> j >= 0 } } ?: 0
+        val a = lastBars[i].o
+        val z = _live.value.lastBar?.c ?: lastBars.last().c
+        // (4 days of slack: the first bar can come after a weekend or a holiday)
+        val cut = if (from != null && lastBars[0].t - from > 4 * 86_400) " (dati dal " + java.time.Instant.ofEpochSecond(lastBars[0].t).atZone(io.github.brunohp89.portfolio.core.AppZone.zone).toLocalDate().let { "${it.dayOfMonth}/${it.monthValue}/${it.year}" } + ")" else ""
+        return Triple(z - a, if (a != 0.0) z / a - 1 else 0.0, (RANGE_LABEL[s.range] ?: s.range) + cut)
     }
 
     private fun esOf(m: Metrics): io.github.brunohp89.portfolio.core.Risk.Es? {
@@ -443,7 +497,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
             val now = Instant.now().epochSecond
             val bucket: (Long) -> Long = { t -> Buckets.start(t, iv.sec) }
             val market = m.positions.filter { it.isMarket }
-            val staticValue = m.positions.filter { !it.isMarket && s.scope != Scope.CRYPTO }.sumOf { it.value }
+            val staticValue = m.positions.filter { !it.isMarket && s.scope != Scope.CRYPTO && s.includeStatic }.sumOf { it.value }
             var start = if (iv.intraday) maxOf(now - INTRADAY_MAX_DAYS * 86_400, minOf(now - INTRADAY_DAYS * 86_400, lastContribStart(snapshot) - 86_400)) else MAX_START
             val real = if (s.realValue && !iv.intraday) m.realHistory() else null
             if (real != null) {
@@ -516,6 +570,11 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         return if (lo < lastBars.size) lo else -1
     }
 
+    private fun lineJson(name: String, color: String, dashed: Boolean, pts: Map<Long, Double>) = buildJsonObject {
+        put("name", name); put("color", color); put("dashed", dashed)
+        put("points", buildJsonArray { for ((t, v) in pts) add(buildJsonArray { add(t); add(v) }) })
+    }
+
     /** Bar holding an event of the day [iso], or -1 when it falls before the history or after now (tracker.js computeFlowBars). */
     private fun barOfDay(iso: String, sec: Long): Int {
         val ts = runCatching { Buckets.localDay(iso) }.getOrNull() ?: return -1
@@ -569,6 +628,36 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                     }
                 })
             }
+            // Lines over the chart: the real value of the view over today's positions, or the net
+            // contributions over the real history (tracker.js renderRealLine and renderRealOverlay).
+            val m = metrics(s)
+            put("lines", buildJsonArray {
+                val daily = !s.interval.intraday
+                if (s.showReal && !s.realValue && daily && s.scope != Scope.CUSTOM) m?.realHistory()?.let { real ->
+                    val pts = sortedMapOf<Long, Double>()
+                    for ((d, v) in real) {
+                        val key = Buckets.start(runCatching { Buckets.localDay(d) }.getOrNull() ?: continue, s.interval.sec)
+                        val j = barIndexAtOrAfter(key)
+                        if (j >= 0 && lastBars[j].t == key) pts[Buckets.chartTime(lastBars[j].t)] = v // weekly bars: the last day wins
+                    }
+                    pts[Buckets.chartTime(lastBars.last().t)] = lastBars.last().c // today the positions are the real portfolio
+                    add(lineJson("Valore reale", "#d1d4dc", false, pts))
+                }
+                if (s.showContrib && s.realValue && daily && s.scope == Scope.ALL) snap.history?.let { h ->
+                    val contrib = h["contrib"] ?: return@let
+                    val pts = sortedMapOf<Long, Double>()
+                    val first = lastBars.firstOrNull()?.t ?: return@let
+                    for (i in h.dates.indices) {
+                        val v = contrib.getOrNull(i)?.takeIf { it.isFinite() } ?: continue
+                        val t = runCatching { Buckets.localDay(h.dates[i]) }.getOrNull() ?: continue
+                        val key = Buckets.start(t, s.interval.sec)
+                        if (key < first) continue
+                        pts[Buckets.chartTime(key)] = v
+                    }
+                    if (pts.isNotEmpty()) pts[Buckets.chartTime(lastBars.last().t)] = pts.getValue(pts.lastKey())
+                    add(lineJson("versamenti", "#8a93a6", true, pts))
+                }
+            })
             // Trades of the view, on the bar of their day; the chart lists them in the legend.
             if (s.showTrades) {
                 put("trades", buildJsonArray {

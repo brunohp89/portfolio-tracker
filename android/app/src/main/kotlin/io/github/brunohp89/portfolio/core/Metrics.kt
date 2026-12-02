@@ -244,7 +244,7 @@ class Metrics(
 
     data class Twr(val total: Double, val annual: Double?, val years: Double, val first: String, val ytd: Double?, val y1: Double?, val step: Double, val lastDate: String, val index: Double)
 
-    fun twr(nowMs: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): Twr? {
+    fun twr(nowMs: Long = System.currentTimeMillis(), zone: ZoneId = io.github.brunohp89.portfolio.core.AppZone.zone): Twr? {
         val b = twrBase ?: return null
         val value = valueWithStatic()
         val den = b.lastValue + b.pending / 2
@@ -275,7 +275,7 @@ class Metrics(
     data class Bench(val total: Double, val annual: Double?, val ytd: Double?, val y1: Double?, val step: Double, val live: Boolean, val name: String, val diff: Double)
 
     /** Benchmark TWR over the same days; [live] gives the benchmark tickers' live prices. */
-    fun bench(t: Twr, live: Map<String, Double>, nowMs: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): Bench? {
+    fun bench(t: Twr, live: Map<String, Double>, nowMs: Long = System.currentTimeMillis(), zone: ZoneId = io.github.brunohp89.portfolio.core.AppZone.zone): Bench? {
         val bm = snap.benchmark ?: return null
         val h = snap.history ?: return null
         val series = h["bench"] ?: return null

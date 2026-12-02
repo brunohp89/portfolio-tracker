@@ -47,7 +47,7 @@ import io.github.brunohp89.portfolio.notify.Notifier
 import io.github.brunohp89.portfolio.notify.PeriodicCheck
 
 @Composable
-fun SettingsScreen(api: WorkerApi, update: UpdateModel, onBack: () -> Unit, onDisconnect: () -> Unit) {
+fun SettingsScreen(api: WorkerApi, update: UpdateModel, tracker: io.github.brunohp89.portfolio.ui.tracker.TrackerModel?, onBack: () -> Unit, onDisconnect: () -> Unit) {
     val context = LocalContext.current
     val store = context.app.store
     val s by store.settings.collectAsState()
@@ -105,7 +105,23 @@ fun SettingsScreen(api: WorkerApi, update: UpdateModel, onBack: () -> Unit, onDi
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Eyebrow("Prezzi")
-        Toggle("Prezzi azionari live (Finnhub)", "Senza, i prezzi arrivano da Yahoo ogni 30 secondi", s.finnhubEnabled) { v -> store.updateSettings { it.copy(finnhubEnabled = v) } }
+        Toggle("Prezzi azionari live (Finnhub)", "Senza, i prezzi arrivano da Yahoo ogni ${s.pollSec} secondi", s.finnhubEnabled) { v -> store.updateSettings { it.copy(finnhubEnabled = v) }; tracker?.pricesSettingsChanged() }
+        PricesSettings(s, onSave = { n -> store.updateSettings { n }; tracker?.pricesSettingsChanged() })
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Eyebrow("Posizioni")
+        Muted("Le posizioni arrivano dallo snapshot del brief tramite il Worker.")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { tracker?.refresh() }) { Text("Aggiorna posizioni ora") }
+            OutlinedButton(onClick = {
+                val json = tracker?.snapshotJson() ?: return@OutlinedButton
+                val dir = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
+                val f = java.io.File(dir, "portfolio-snapshot.json").apply { writeText(json) }
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", f)
+                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("application/json").putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Esporta snapshot"))
+            }) { Text("Esporta snapshot JSON") }
+        }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Eyebrow("Versione")
@@ -148,5 +164,32 @@ private fun Toggle(title: String, sub: String?, checked: Boolean, onChange: (Boo
             if (sub != null) Muted(sub)
         }
         AppSwitch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/** Time zone, Yahoo proxy, Finnhub key and polling (the PWA's settings), saved together. */
+@Composable
+private fun PricesSettings(s: io.github.brunohp89.portfolio.data.Settings, onSave: (io.github.brunohp89.portfolio.data.Settings) -> Unit) {
+    var tz by remember(s) { mutableStateOf(s.timeZone) }
+    var proxy by remember(s) { mutableStateOf(s.proxyOverride) }
+    var key by remember(s) { mutableStateOf(s.finnhubKeyOverride) }
+    var poll by remember(s) { mutableStateOf(s.pollSec.toString()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val zones = listOf("" to "Del telefono", "America/New_York" to "New York", "Europe/Rome" to "Roma", "Europe/London" to "Londra", "UTC" to "UTC")
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Fuso orario dei grafici e delle date", style = MaterialTheme.typography.bodyMedium)
+        io.github.brunohp89.portfolio.ui.ChipRow(zones, if (zones.any { it.first == tz }) tz else "", { tz = it })
+        androidx.compose.material3.OutlinedTextField(tz, { tz = it.trim() }, label = { Text("Altro fuso (IANA, es. Asia/Tokyo)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        androidx.compose.material3.OutlinedTextField(proxy, { proxy = it.trim() }, label = { Text("Proxy Yahoo (vuoto = quello dello snapshot)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        androidx.compose.material3.OutlinedTextField(key, { key = it.trim() }, label = { Text("Chiave Finnhub (vuoto = quella dello snapshot)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        androidx.compose.material3.OutlinedTextField(poll, { poll = it.filter(Char::isDigit).take(4) }, label = { Text("Aggiornamento Yahoo a mercato aperto (secondi, minimo 10)") }, singleLine = true,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        OutlinedButton(onClick = {
+            if (tz.isNotBlank() && runCatching { java.time.ZoneId.of(tz) }.isFailure) { error = "Fuso orario non valido: usa un nome come Europe/Rome"; return@OutlinedButton }
+            if (proxy.isNotBlank() && !Regex("^(https?://)?[A-Za-z0-9.-]+(:\\d+)?(/.*)?$").matches(proxy)) { error = "Indirizzo del proxy non valido"; return@OutlinedButton }
+            error = null
+            onSave(s.copy(timeZone = tz, proxyOverride = proxy, finnhubKeyOverride = key, pollSec = (poll.toIntOrNull() ?: 30).coerceAtLeast(10)))
+        }) { Text("Salva e ricarica i prezzi") }
     }
 }

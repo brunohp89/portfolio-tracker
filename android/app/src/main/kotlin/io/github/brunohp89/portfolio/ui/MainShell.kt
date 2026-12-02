@@ -162,7 +162,7 @@ fun MainShell(activity: MainActivity, api: WorkerApi, onDisconnect: () -> Unit) 
         Box(Modifier.fillMaxSize().padding(padding)) {
             val openSettings = { settingsOpen = true }
             if (settingsOpen) {
-                SettingsScreen(api, vm.update, onBack = { settingsOpen = false }, onDisconnect = onDisconnect)
+                SettingsScreen(api, vm.update, vm.tracker, onBack = { settingsOpen = false }, onDisconnect = onDisconnect)
             } else {
                 when (current) {
                     Section.Tracker -> TrackerScreen(vm.tracker, vm.update, vm.accounts, openSettings)

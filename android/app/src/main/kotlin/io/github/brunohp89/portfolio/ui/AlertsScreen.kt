@@ -50,7 +50,7 @@ fun AlertsScreen(onSettings: () -> Unit) {
     val all by log.items.collectAsState()
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
     val shown = all.filter { filter == null || it.type.name == filter }
-    val zone = ZoneId.systemDefault()
+    val zone = io.github.brunohp89.portfolio.core.AppZone.zone
     val byDay = shown.groupBy { Instant.ofEpochMilli(it.at).atZone(zone).toLocalDate() }
 
     LazyColumn(

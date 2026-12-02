@@ -22,6 +22,14 @@ data class Settings(
     val notifyUpdates: Boolean = true,
     val hideAmountsOnLockScreen: Boolean = true,
     val finnhubEnabled: Boolean = true,
+    /** Time zone of charts and dates (IANA id); empty = the phone's (the PWA's "Fuso orario"). */
+    val timeZone: String = "",
+    /** Yahoo proxy URL used instead of the snapshot's; empty = the snapshot's. */
+    val proxyOverride: String = "",
+    /** Finnhub key used instead of the snapshot's; empty = the snapshot's. */
+    val finnhubKeyOverride: String = "",
+    /** Seconds between Yahoo polls with the market open (at least 10, as in the PWA). */
+    val pollSec: Int = 30,
 )
 
 /** Connection to the Worker: URL, sealed device tokens and their ids. Nothing here is readable without the Keystore. */
@@ -39,7 +47,7 @@ data class Connection(
  */
 class Store(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("portfolio", Context.MODE_PRIVATE)
-    private val _settings = MutableStateFlow(readSettings())
+    private val _settings = MutableStateFlow(readSettings().also { io.github.brunohp89.portfolio.core.AppZone.set(it.timeZone) })
     val settings: StateFlow<Settings> = _settings.asStateFlow()
 
     private fun readSettings() = Settings(
@@ -52,6 +60,10 @@ class Store(context: Context) {
         notifyUpdates = prefs.getBoolean("notifyUpdates", true),
         hideAmountsOnLockScreen = prefs.getBoolean("hideAmountsOnLockScreen", true),
         finnhubEnabled = prefs.getBoolean("finnhubEnabled", true),
+        timeZone = prefs.getString("timeZone", "") ?: "",
+        proxyOverride = prefs.getString("proxyOverride", "") ?: "",
+        finnhubKeyOverride = prefs.getString("finnhubKeyOverride", "") ?: "",
+        pollSec = prefs.getInt("pollSec", 30).coerceAtLeast(10),
     )
 
     fun updateSettings(change: (Settings) -> Settings) {
@@ -66,7 +78,12 @@ class Store(context: Context) {
             .putBoolean("notifyUpdates", s.notifyUpdates)
             .putBoolean("hideAmountsOnLockScreen", s.hideAmountsOnLockScreen)
             .putBoolean("finnhubEnabled", s.finnhubEnabled)
+            .putString("timeZone", s.timeZone)
+            .putString("proxyOverride", s.proxyOverride)
+            .putString("finnhubKeyOverride", s.finnhubKeyOverride)
+            .putInt("pollSec", s.pollSec.coerceAtLeast(10))
             .apply()
+        io.github.brunohp89.portfolio.core.AppZone.set(s.timeZone)
         _settings.value = s
     }
 

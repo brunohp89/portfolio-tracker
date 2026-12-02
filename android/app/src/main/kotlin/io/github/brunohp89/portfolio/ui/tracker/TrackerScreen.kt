@@ -66,6 +66,7 @@ import io.github.brunohp89.portfolio.ui.UpdateModel
 import io.github.brunohp89.portfolio.ui.accounts.AccountsModel
 import io.github.brunohp89.portfolio.ui.accounts.liquidityUsd
 import io.github.brunohp89.portfolio.ui.signColor
+import androidx.compose.ui.graphics.Color
 import io.github.brunohp89.portfolio.ui.theme.PortfolioThemeExtras
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
@@ -127,7 +128,7 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
     val k = live.kpis
 
     if (pickSymbols && snap != null) {
-        SymbolPicker(snap.positions.map { it.symbol }.distinct(), st.custom, onDone = { set -> pickSymbols = false; if (set.isNotEmpty()) model.setCustom(set) }, onDismiss = { pickSymbols = false })
+        SymbolPicker(snap.positions, st.custom, onDone = { set -> pickSymbols = false; if (set.isNotEmpty()) model.setCustom(set) }, onDismiss = { pickSymbols = false })
     }
     if (editIndicators) IndicatorsDialog(st.indicators, onAdd = model::addIndicator, onRemove = model::removeIndicator, onDismiss = { editIndicators = false })
     pendingTap?.let { tap ->
@@ -200,7 +201,11 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val eurRate = acc.wallet?.fx?.rate
+                Muted(when (st.scope) { Scope.ALL -> "Portafoglio"; Scope.BROKER -> st.brokerName; Scope.CRYPTO -> "Crypto"; Scope.CUSTOM -> "Simboli scelti" } +
+                    (if (st.includeStatic && st.scope != Scope.CRYPTO) "" else ", senza CD e liquidità"))
                 Text(Fmt.money(k?.value, "USD"), style = MaterialTheme.typography.displayMedium)
+                if (eurRate != null && k != null) Text("≈ " + Fmt.money(k.value / eurRate, "EUR"), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChangePill(Fmt.signedMoney(k?.day) + " · " + Fmt.pct(k?.dayPct), k?.day)
                     EsText(k?.day, live)
@@ -213,8 +218,14 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                         Text("Patrimonio", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(Fmt.money(nw), style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.primary)
                     }
+                    val eur = acc.wallet?.fx?.rate
                     Text(
-                        "liquidità ${Fmt.money(liq)} · investito ${Fmt.pct(if (nw > 0) k.total / nw else null, 1, signed = false)}",
+                        listOfNotNull(eur?.let { "≈ " + Fmt.money(nw / it, "EUR") }, Fmt.pct(if (nw > 0) k.total / nw else null, 1, signed = false) + " investito").joinToString(" · "),
+                        style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    // Liquidity = net worth minus the whole portfolio: bank and manual accounts, cards netted.
+                    Text(
+                        "Liquidità ${Fmt.money(liq)}" + (eur?.let { " (≈ " + Fmt.money(liq / it, "EUR") + ")" } ?: "") + " · " + Fmt.pct(if (nw > 0) liq / nw else null, 1, signed = false) + " del patrimonio",
                         style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -263,25 +274,45 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Muted("Storico reale", Modifier.weight(1f))
-                    AppSwitch(checked = st.realValue, onCheckedChange = model::setReal, enabled = !st.interval.intraday)
+                    Muted("Storico reale (valore effettivo del conto dal brief, candele 1G e 1S)", Modifier.weight(1f))
+                    AppSwitch(checked = st.realValue, onCheckedChange = model::setReal, enabled = !st.interval.intraday && st.scope != Scope.CUSTOM)
+                }
+                if (!st.realValue) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Muted("Valore reale: linea del valore effettivo sopra le posizioni di oggi", Modifier.weight(1f))
+                    AppSwitch(checked = st.showReal, onCheckedChange = model::setShowReal, enabled = !st.interval.intraday && st.scope != Scope.CUSTOM)
+                }
+                if (st.realValue) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Muted("Versamenti: linea dei versamenti netti cumulati (solo Tutto)", Modifier.weight(1f))
+                    AppSwitch(checked = st.showContrib, onCheckedChange = model::setShowContrib, enabled = st.scope == Scope.ALL)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Muted("CD e liquidità nel totale (valore fisso)", Modifier.weight(1f))
+                    AppSwitch(checked = st.includeStatic, onCheckedChange = model::setIncludeStatic, enabled = st.scope != Scope.CRYPTO && !st.realValue)
                 }
                 st.chartNote?.let { Muted(it) }
                 st.editNote?.let { n -> Row(verticalAlignment = Alignment.CenterVertically) { Muted(n, Modifier.weight(1f)); TextButton(onClick = model::clearEditNote) { Text("OK") } } }
                 chartError?.let { Text("Errore del grafico: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
         }
-        item { Kpis(live, st.scope) }
+        item { Kpis(live, st.scope, k, snap.benchmark?.weights?.keys?.joinToString("+")) }
         live.pnl?.let { p -> item { PnlBreakdown(p) } }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Eyebrow("Posizioni", Modifier.weight(1f).padding(top = 4.dp))
-                ChipRow(listOf("value" to "Valore", "day" to "Oggi", "pnl" to "P&L"), sort, { sort = it })
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                ChipRow(listOf("value" to "Valore", "day" to "Giorno %", "dayUsd" to "Giorno $", "pnl" to "P&L", "pnlPct" to "P&L %", "weight" to "Peso", "symbol" to "Simbolo", "name" to "Nome", "src" to "Fonte"), sort, { sort = it })
             }
         }
         val rows = when (sort) {
             "day" -> live.rows.sortedByDescending { it.dayPct ?: Double.NEGATIVE_INFINITY }
+            "dayUsd" -> live.rows.sortedByDescending { it.dayUsd ?: Double.NEGATIVE_INFINITY }
             "pnl" -> live.rows.sortedByDescending { it.pnl }
+            "pnlPct" -> live.rows.sortedByDescending { if (it.p.cost != 0.0) it.value / it.p.cost - 1 else Double.NEGATIVE_INFINITY }
+            "weight" -> live.rows.sortedByDescending { it.weight }
+            "symbol" -> live.rows.sortedBy { it.p.symbol }
+            "name" -> live.rows.sortedBy { it.p.name.lowercase() }
+            "src" -> live.rows.sortedBy { it.source }
             else -> live.rows
         }
         items(rows) { r ->
@@ -289,7 +320,12 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(r.p.symbol, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val mk = Nyse.marketOf(r.p.kind)
+                            StatusDot(when (mk) { true -> PortfolioThemeExtras.market.up; false -> MaterialTheme.colorScheme.outlineVariant; null -> Color.Transparent })
+                            Text(r.p.symbol, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(r.source, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         Muted(
                             if (r.p.isMarket) "${Fmt.qty(r.p.qty)} × ${Fmt.price(r.price)} · ${r.p.name}" else r.p.name,
                             maxLines = 1,
@@ -298,9 +334,21 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                     }
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(Fmt.money(r.value, "USD"), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-                        if (r.p.isMarket) Text(Fmt.pct(r.dayPct), style = MaterialTheme.typography.bodySmall, color = signColor(r.dayPct))
-                        Muted(Fmt.pct(r.weight, 1, signed = false) + " del totale")
+                        if (r.p.isMarket) Text(Fmt.signedMoney(r.dayUsd) + " · " + Fmt.pct(r.dayPct), style = MaterialTheme.typography.bodySmall, color = signColor(r.dayPct))
+                        Muted("peso " + Fmt.pct(r.weight, 1, signed = false))
                     }
+                }
+            }
+        }
+        if (live.rows.isNotEmpty()) item {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                Text("Totale", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(Fmt.money(live.rows.sumOf { it.value }), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                    val dayTot = live.rows.sumOf { it.dayUsd ?: 0.0 }; val pnlTot = live.rows.sumOf { it.pnl }
+                    Text("giorno " + Fmt.signedMoney(dayTot), style = MaterialTheme.typography.bodySmall, color = signColor(dayTot))
+                    Text("P&L " + Fmt.signedMoney(pnlTot), style = MaterialTheme.typography.bodySmall, color = signColor(pnlTot))
                 }
             }
         }
@@ -337,12 +385,24 @@ private fun EsText(day: Double?, live: LiveView) {
 }
 
 @Composable
-private fun Kpis(live: LiveView, scope: Scope) {
+private fun Kpis(live: LiveView, scope: Scope, k: io.github.brunohp89.portfolio.core.Metrics.Kpis?, benchName: String?) {
     val pnl = live.pnl
     val irr = live.irr
     val twr = live.twr
     val bench = live.bench
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // The PWA's cards: open and closed P&L, period, weight of the view, benchmark
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatTile("P&L aperto", Fmt.signedMoney(k?.pnl), Modifier.weight(1f), sub = k?.let { Fmt.pct(it.pnlPct, 1) }, valueColor = signColor(k?.pnl))
+            StatTile("P&L chiuso", live.realized?.let { Fmt.signedMoney(it) } ?: "—", Modifier.weight(1f), sub = "realizzato", valueColor = signColor(live.realized))
+            StatTile("Periodo", live.period?.let { Fmt.signedMoney(it.first) } ?: "—", Modifier.weight(1f), sub = live.period?.let { Fmt.pct(it.second, 1) + " · " + it.third }, valueColor = signColor(live.period?.first))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatTile("Peso", k?.let { if (it.total != 0.0) Fmt.pct(it.value / it.total, 1, signed = false) else "—" } ?: "—", Modifier.weight(1f),
+                sub = if (scope == Scope.ALL) "del portafoglio" else k?.let { "di " + Fmt.money(it.total) })
+            StatTile("Benchmark ${benchName ?: ""} (TWR)", bench?.annual?.let { Fmt.pct(it, 1) } ?: bench?.total?.let { Fmt.pct(it, 1) } ?: "—", Modifier.weight(1f),
+                sub = bench?.let { "vista " + Fmt.pct(twr?.annual ?: twr?.total, 1) + " · scarto " + (if (it.diff >= 0) "+" else Fmt.MINUS) + Fmt.number(abs(it.diff * 100), 1) + " pt" })
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StatTile("P&L totale", Fmt.signedMoney(pnl?.total), Modifier.weight(1f), sub = pnl?.base?.let { Fmt.pct(pnl.total / it, 1) }, valueColor = signColor(pnl?.total))
             StatTile(
@@ -416,13 +476,25 @@ private fun ClosedPositions(live: LiveView) {
 }
 
 @Composable
-private fun SymbolPicker(symbols: List<String>, selected: Set<String>, onDone: (Set<String>) -> Unit, onDismiss: () -> Unit) {
+private fun SymbolPicker(positions: List<io.github.brunohp89.portfolio.core.Position>, selected: Set<String>, onDone: (Set<String>) -> Unit, onDismiss: () -> Unit) {
     var sel by remember { mutableStateOf(selected) }
+    val symbols = positions.map { it.symbol }.distinct()
+    // Quick selections of the PWA's picker
+    val groups = listOf(
+        "Tutti" to symbols.toSet(), "Nessuno" to emptySet(),
+        "Azioni ed ETF" to positions.filter { it.kind == "equity" }.map { it.symbol }.toSet(),
+        "Fondi comuni" to positions.filter { it.kind == "fund" }.map { it.symbol }.toSet(),
+        "Crypto" to positions.filter { it.kind == "crypto" }.map { it.symbol }.toSet(),
+        "CD e liquidità" to positions.filter { !it.isMarket }.map { it.symbol }.toSet(),
+    )
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Simboli della vista") },
         text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((label, set) in groups) androidx.compose.material3.AssistChip(onClick = { sel = set }, label = { Text(label) })
+                }
                 for (s in symbols.sorted()) {
                     Row(Modifier.fillMaxWidth().clickable { sel = if (s in sel) sel - s else sel + s }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = s in sel, onCheckedChange = { sel = if (it) sel + s else sel - s })
