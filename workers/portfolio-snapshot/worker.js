@@ -51,9 +51,10 @@
  *   GET  /brief/xlsx         the newest "Portfolio_Data_*" Google Sheet of the folder, exported as .xlsx
  *   GET  /transactions/recent?days=  new transactions of every account of /wallet over the last days
  *                            (default 14, max 30), with stable ids, for the Android app's notifications
- *   POST /app/pair           {name} -> {deviceId, token}: a token of its own for one device (Android app).
- *                            Only the main TOKEN can pair. Device tokens open every other route; only
- *                            their SHA-256 is kept, in PLAID_KV ("devices")
+ *   POST /app/pair           {name, scope?} -> {deviceId, token}: a token of its own for one device (Android
+ *                            app). Only the main TOKEN can pair. scope "full" (default) opens every other
+ *                            route; scope "notify" (background checks) only GET /transactions/recent,
+ *                            /wallet and /check. Only the tokens' SHA-256 is kept, in PLAID_KV ("devices")
  *   GET  /app/devices        paired devices (id, name, date), never their tokens
  *   POST /app/devices/revoke {id} -> removes a device; the main TOKEN can revoke any device, a device
  *                            token only itself
@@ -91,19 +92,19 @@ export default {
       const url = new URL(request.url);
       const path = url.pathname.replace(/\/+$/, "") || "/";
       if (request.method === "POST" && path === "/accounts/manual") {
-        await requireToken(request, env);
+        await requireFull(request, env);
         return json(await manualAccountsOp(env, (await request.json().catch(() => ({}))) || {}), 200, cors);
       }
       if (request.method === "POST" && path === "/indicators") {
-        await requireToken(request, env);
+        await requireFull(request, env);
         return json(await saveIndicators(env, (await request.json().catch(() => ({}))) || {}), 200, cors);
       }
       if (request.method === "POST" && path === "/drawings") {
-        await requireToken(request, env);
+        await requireFull(request, env);
         return json(await drawingsOp(env, (await request.json().catch(() => ({}))) || {}), 200, cors);
       }
       if (request.method === "POST" && path === "/accounts/rename") {
-        await requireToken(request, env);
+        await requireFull(request, env);
         return json(await renameAccount(env, (await request.json().catch(() => ({}))) || {}), 200, cors);
       }
       if (request.method === "POST" && path === "/app/pair") {
@@ -112,11 +113,11 @@ export default {
         return json(await pairDevice(env, (await request.json().catch(() => ({}))) || {}), 200, cors);
       }
       if (request.method === "POST" && path === "/app/devices/revoke") {
-        const caller = await requireToken(request, env);
+        const caller = await requireFull(request, env);
         return json(await revokeDevice(env, caller, (await request.json().catch(() => ({}))) || {}), 200, cors);
       }
       if (request.method === "POST" && PLAID_POST_ROUTES[path]) {
-        await requireToken(request, env);
+        await requireFull(request, env);
         if (!plaidConfigured(env)) throw new HttpError(500, "plaid_not_configured", "set PLAID_CLIENT_ID, PLAID_SECRET and the PLAID_KV binding");
         const input = await request.json().catch(() => ({}));
         return json(await PLAID_POST_ROUTES[path](env, input || {}), 200, cors);
@@ -125,7 +126,8 @@ export default {
       if (path === "/") return json({ ok: true, app: "portfolio-snapshot" }, 200, cors);
       if (!["/check", "/wallet", "/labels", "/plaid/institutions", "/accounts/transactions", "/accounts/manual", "/drawings", "/indicators", "/transactions/recent", "/brief/xlsx", "/app/devices"].includes(path) && !ROUTES[path]) throw new HttpError(404, "not_found");
 
-      await requireToken(request, env);
+      const caller = await requireToken(request, env);
+      if (caller.scope === "notify" && !NOTIFY_ROUTES.has(path)) throw new HttpError(403, "forbidden", "this token only reads what notifications need");
       if (path === "/wallet") {
         // Manual accounts are read on every call (not cached with the summary), so a change made on
         // one device shows on the others at their next read.
@@ -214,13 +216,20 @@ async function requireToken(request, env) {
   const header = request.headers.get("Authorization") || "";
   const given = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!given) throw new HttpError(401, "unauthorized");
-  if (await sameSecret(given, env.TOKEN)) return { kind: "main" };
+  if (await sameSecret(given, env.TOKEN)) return { kind: "main", scope: "full" };
   if (given.startsWith(DEVICE_TOKEN_PREFIX) && env.PLAID_KV) {
     const hash = await sha256Hex(given);
     const device = (await loadDevices(env)).find((d) => d.hash === hash);
-    if (device) return { kind: "device", deviceId: device.id };
+    if (device) return { kind: "device", deviceId: device.id, scope: device.scope === "notify" ? "notify" : "full" };
   }
   throw new HttpError(401, "unauthorized");
+}
+
+/** Like requireToken, but refuses a "notify" token (it only reads what notifications need). */
+async function requireFull(request, env) {
+  const caller = await requireToken(request, env);
+  if (caller.scope !== "full") throw new HttpError(403, "forbidden", "this token only reads what notifications need");
+  return caller;
 }
 
 // ---------- paired devices (Android app) ----------
@@ -228,6 +237,9 @@ async function requireToken(request, env) {
 const DEVICES_KEY = "devices";
 const DEVICES_MAX = 20;
 const DEVICE_TOKEN_PREFIX = "pd_";
+/** GET routes a "notify" token may read (the Android app's background checks). Everything else, POSTs
+ * included, refuses it. */
+const NOTIFY_ROUTES = new Set(["/transactions/recent", "/wallet", "/check"]);
 /** Device list kept in memory briefly, so a request does not read KV every time (a revocation reaches
  * other isolates within this time). */
 const DEVICES_TTL_MS = 60 * 1000;
@@ -262,9 +274,10 @@ async function pairDevice(env, input) {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   const token = DEVICE_TOKEN_PREFIX + b64url(bytes);
   const id = b64url(crypto.getRandomValues(new Uint8Array(9)));
-  const device = { id, name: name || "Android", createdAt: new Date().toISOString(), hash: await sha256Hex(token) };
+  const scope = input.scope === "notify" ? "notify" : "full";
+  const device = { id, name: name || "Android", scope, createdAt: new Date().toISOString(), hash: await sha256Hex(token) };
   await saveDevices(env, [...list, device]);
-  return { ok: true, deviceId: id, token };
+  return { ok: true, deviceId: id, scope, token };
 }
 
 async function revokeDevice(env, caller, input) {
