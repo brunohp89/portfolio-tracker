@@ -102,6 +102,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
     private var aggSeries: List<Pair<Position, SymbolSeries>> = emptyList()
     private var buildJob: Job? = null
     private var tickJob: Job? = null
+    private var statusJob: Job? = null
     private var indicators: JsonElement = JsonArray(emptyList())
     private var drawings: JsonElement? = null
     private var running = false
@@ -178,6 +179,12 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         feed.start(snap.positions, snap.benchmark?.weights?.keys?.toList().orEmpty(), finnhub)
         tickJob?.cancel()
         tickJob = scope.launch { feed.tick.collect { recompute() } }
+        // The screen observes the model's status flows, which follow whichever feed is current.
+        statusJob?.cancel()
+        statusJob = scope.launch {
+            launch { feed.cryptoStatus.collect { cryptoStatus.value = it } }
+            launch { feed.stocksStatus.collect { stocksStatus.value = it } }
+        }
     }
 
     fun resume() {
@@ -188,13 +195,16 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
     fun pause() {
         running = false
         tickJob?.cancel()
+        statusJob?.cancel()
         feed.stop()
+        cryptoStatus.value = io.github.brunohp89.portfolio.tracker.FeedStatus.OFF
+        stocksStatus.value = io.github.brunohp89.portfolio.tracker.FeedStatus.OFF
     }
 
     fun stop() = pause()
 
-    val cryptoStatus get() = feed.cryptoStatus
-    val stocksStatus get() = feed.stocksStatus
+    val cryptoStatus = MutableStateFlow(io.github.brunohp89.portfolio.tracker.FeedStatus.OFF)
+    val stocksStatus = MutableStateFlow(io.github.brunohp89.portfolio.tracker.FeedStatus.OFF)
 
     // ---------- view controls ----------
 

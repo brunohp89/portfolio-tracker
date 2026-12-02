@@ -1,6 +1,9 @@
 package io.github.brunohp89.portfolio.ui
 
+import android.Manifest
 import android.app.Application
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Box
@@ -34,6 +37,7 @@ import io.github.brunohp89.portfolio.MainActivity
 import io.github.brunohp89.portfolio.R
 import io.github.brunohp89.portfolio.app
 import io.github.brunohp89.portfolio.data.WorkerApi
+import io.github.brunohp89.portfolio.notify.Notifier
 import io.github.brunohp89.portfolio.notify.PeriodicCheck
 import io.github.brunohp89.portfolio.ui.accounts.AccountsModel
 import io.github.brunohp89.portfolio.ui.accounts.AccountsScreen
@@ -91,6 +95,16 @@ fun MainShell(activity: MainActivity, api: WorkerApi, onDisconnect: () -> Unit) 
         activity.requestedTab.value = null
     }
     LaunchedEffect(Unit) { vm.update.check() }
+    // Android 13+ shows notifications only after the user allows them: ask once, after pairing.
+    val context = LocalContext.current
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        val store = context.app.store
+        if (!Notifier.canPost(context) && store.getString("notifications.asked") == null) {
+            store.putString("notifications.asked", "1")
+            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         vm.accounts.loadIfStale()
         vm.tracker.resume()
