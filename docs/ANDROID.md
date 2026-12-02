@@ -1,75 +1,110 @@
-# Portfolio for Android: plan and status
+# Portfolio for Android
 
 Status as of 2026-12-02. A native Android app next to the existing PWA and brief app (it replaces
 neither). It reads the same data through the same Worker, so nothing about the banks changes: the
 Plaid Items and the Wallet token already in place are reused as they are, and no bank is linked again.
 
-## 1. Decisions
+## 1. What it does
 
-| Topic | Decision | Why |
+| Tab | Content | Source |
 |---|---|---|
-| Stack | Kotlin, Jetpack Compose, Material 3, single activity | Current standard for native Android UI |
-| Backend | The existing Worker `portfolio-snapshot` (`/snapshot`, `/wallet`, `/brief`, `/accounts/*`, `/drawings`, `/indicators`), plus new routes for notifications | One source of truth for both apps; bank credentials stay server side |
-| Banks | Reuse the linked Plaid Items and Wallet as they are | No new Plaid login. Webhooks are attached to existing Items from the Worker (`/item/webhook/update`, to be verified against Plaid's docs when step 5 starts) |
-| First page | Tracker: live value, views, candle chart with indicators and drawings, KPIs, positions | Requested |
-| Chart | Lightweight Charts (the library the PWA already ships) inside a WebView embedded in the native screen | Keeps candles, indicators and drawing tools identical to the PWA; no native library matches it |
-| Brief | Native summary (key figures, short text) plus the full `portfolio_brief.html` in a WebView, PDF and XLSX | Requested as a section of the app |
-| Unlock | BiometricPrompt (strong biometrics, device PIN as fallback) with a CryptoObject: the Worker token is encrypted by an Android Keystore key that requires authentication | Without a valid fingerprint the token cannot be decrypted; the lock is not just a screen |
-| Push | Firebase Cloud Messaging, sent by the Worker (FCM HTTP v1, service-account JWT like the Drive one) | Free; the Worker already signs RS256 JWTs |
-| Build | GitHub Actions on every push touching `android/` | No Android Studio needed |
-| Install and updates | Signed APK on GitHub Releases, installed and updated with Obtainium | Personal app; no Play Store |
+| Tracker (first page) | Value of the view at live prices, day change, net worth and liquidity, candle or line chart (1h, 4h, 1G, 1S; periods up to Max and "since the last contribution"; real history), indicators, markers and levels, KPIs (total P&L, XIRR, TWR vs benchmark, open and closed P&L, dividends), positions | `/snapshot`, `/labels`, `/indicators`, `/drawings`, Yahoo through `yahoo-proxy`, Coinbase, Finnhub |
+| Conti | Net liquidity (USD, EUR), accounts by group with source (P, W, M), live dot, pending items and their check, credit use, transactions of an account, broken connectors with "Riconnetti" (opens the PWA), "Aggiorna ora" | `/wallet`, `/accounts/transactions` |
+| Brief | Summary of the night's brief (when the brief writes it), key figures, the full brief, PDF (Android print, "Salva come PDF"), XLSX | `/brief`, `/brief/summary`, `/brief/xlsx` |
+| Avvisi | History of every alert, filter by type, unread count on the tab | local |
+| Settings (gear) | Theme, screenshots, notification rules, Finnhub, version and updates, paired devices, disconnect | local and `/app/devices` |
 
-## 2. Design: Graphite
+Not in the app (still in the PWA): editing indicators, markers, levels and manual accounts, renaming
+accounts, linking banks and "Riconnetti" itself, the custom symbol view, the "Perdita / ES 95%" KPI
+and the closed-positions table. Daily and weekly candles use daily bars for the whole history (the
+PWA splits the last year at local midnight with hourly bars), so a crypto daily candle can start a
+few hours off local midnight.
 
-Dark by default, light available; Android dynamic color off so gains and losses always keep the same
-colors. Inter with tabular figures. Bottom bar: Tracker, Conti, Brief, Avvisi.
+## 2. Security model
 
-| Token | Dark | Light |
+- **Pairing.** On first start the app asks for the Worker URL and the PWA's `TOKEN`, once. It calls
+  `POST /app/pair` twice and forgets the main token:
+  - a **full** device token, which opens every route the PWA uses;
+  - a **notify** device token, which the Worker limits to `GET /transactions/recent`, `/wallet`,
+    `/check` and `/brief/summary` (and revoking itself), for the background check.
+- The Worker keeps only the SHA-256 of each device token (`PLAID_KV` key `devices`) and caches the
+  list for 60 s per isolate, so a revocation takes effect within a minute.
+- **Keystore.** The full token is sealed (AES-256-GCM) by an Android Keystore key that needs a strong
+  biometric or the phone's PIN for every use, and is destroyed when a new fingerprint is enrolled
+  (the app then asks to pair again). The notify token, the local caches (wallet, snapshot, brief) and
+  the alert history are sealed by a second Keystore key that needs no user, because the background
+  check runs while the app is closed.
+- **Lock.** The app opens on the lock screen; it locks again after 5 minutes in the background. While
+  locked the full token is not in memory.
+- Backups and device transfers are disabled for the app's data; screenshots and the recents preview
+  are blocked by default (setting).
+- **Revoking a lost phone.** From any device with the main token:
+  `curl -X POST -H "Authorization: Bearer <TOKEN>" -d '{"id":"<device id>"}' <worker>/app/devices/revoke`
+  (ids from `GET /app/devices`). The PWA keeps working: its token is not affected.
+- WebViews: the chart page is bundled with the app, runs with network and file access off and no
+  JavaScript bridge; the brief page runs its own scripts, loads only Google Fonts, has no bridge, and
+  opens links in the browser.
+
+## 3. Notifications
+
+A WorkManager job runs about every 15 minutes with network (Android may stretch the interval when the
+phone saves battery; Samsung's battery settings "Senza restrizioni" for the app avoids it). It uses
+the notify token and raises:
+
+| Alert | Rule | Channel |
 |---|---|---|
-| Background | `#0F1115` | `#F5F6F8` |
-| Surface | `#171A20` | `#FFFFFF` |
-| Surface high | `#1E222A` | `#EEF0F3` |
-| Outline | `#2A2F38` | `#E1E4E9` |
-| Text | `#E8EAEE` | `#15181D` |
-| Text muted | `#9BA2AE` | `#5B6270` |
-| Accent | `#8FB0EA` | `#2D5BB5` |
-| Up | `#5CC197` | `#18794E` |
-| Down | `#EE8A78` | `#C0392B` |
-| Warn (action needed) | `#E3B65E` | `#8A5A00` |
+| New transaction | Every new item of `/transactions/recent` (Plaid and Wallet, stable ids). A posted Plaid transaction that replaces a pending one already notified is not notified again. The first run only records what exists. Expenses at or below the chosen amount are skipped (default: every transaction); more than 3 at once become one summary | Movimenti |
+| Broken connector | Plaid reports the Item broken (login, consent expired, updates failing), Wallet fails, or a Wallet bank-synced account has not synced for 24 hours. Once per connector and day; the repair is logged in Avvisi | Connettori |
+| Brief ready | The brief file in Drive changed (`/check`); with the numbers of `/brief/summary` when present | Brief |
+| App update | A newer GitHub Release, checked at most every 6 hours, once per version | Aggiornamenti |
 
-Text contrast is between 5.0:1 and 9.2:1 on its surface in both themes (WCAG AA needs 4.5:1).
-Every change also carries its sign (+ or −), so color is never the only cue. Code:
-`android/app/src/main/kotlin/.../ui/theme/`.
+Amounts are hidden on the lock screen by default. Latency: Plaid itself refreshes transactions 1-4
+times a day, so "new" means "new since Plaid's last refresh", not real time.
 
-## 3. Steps
+## 4. Code map (`android/app/src/main/kotlin/io/github/brunohp89/portfolio/`)
 
-| # | Step | Status |
-|---|---|---|
-| 1 | Project skeleton, Graphite theme, 4-tab navigation, CI build, signed releases | done, waiting for the signing secrets |
-| 2 | Fingerprint unlock, Worker connection (URL + token in the Keystore), Conti screen from `/wallet` with transactions | next |
-| 3 | Tracker: snapshot, live prices (Coinbase WS, Finnhub, Yahoo proxy), KPIs, chart in WebView, positions | |
-| 4 | Brief section: `/brief` in a WebView, native summary (needs a small summary JSON from the brief plugin) | |
-| 5 | Notification backend in the Worker: D1 (devices, seen transactions, alert log), FCM sender, Plaid webhooks on the existing Items, Cron Trigger for Wallet, stale syncs and a missing brief | |
-| 6 | Notifications in the app: FCM, one Android channel per type, Avvisi screen, rules screen | |
-| 7 | "Riconnetti" from the app with the Plaid Link Android SDK (update mode, only for a login that expired on its own) | |
+| Package | Content |
+|---|---|
+| `core` | Pure Kotlin, no Android: snapshot parser, KPI port of tracker.js (`Metrics`), bar aggregation, NYSE calendar and local time buckets |
+| `data` | Worker client (OkHttp, kotlinx.serialization), models, preferences and encrypted cache |
+| `security` | Keystore keys and BiometricPrompt |
+| `tracker` | Market data (Yahoo through the proxy, Coinbase) and live prices (WebSockets, polling) |
+| `notify` | Background check, channels, alert history |
+| `update` | GitHub Releases check, download and installer |
+| `ui` | Compose screens: lock and pairing, Tracker, Conti, Brief, Avvisi, Settings |
+| `assets/chart` | Chart page: Lightweight Charts 5.2.1 (copy of the PWA's `lightweight-charts.js`) and `chart.js` |
 
-Calculations (XIRR, TWR, expected shortfall) are ported from `tracker.js` to Kotlin with golden tests:
-the same snapshot goes through `tracker.js` in Node and through the Kotlin code, and the results must
-match to the cent.
+## 5. Tests
 
-## 4. Build, signing and install
+- `MetricsGoldenTest`: `android/tools/golden.mjs` extracts tracker.js's own functions (xirr,
+  irrStats, buildTwrBase, twrStats, benchStats, pnlParts, aggregate) and runs them on a synthetic
+  snapshot (`android/tools/make_fixture.py`, invented numbers); the Kotlin port must match to 1e-9.
+  When tracker.js's formulas change, regenerate `expected.json` (`node tools/golden.mjs > app/src/test/resources/golden/expected.json`
+  from `android/`) and fix the port until the test passes. The workflow also runs on changes to
+  tracker.js, so a drift shows up as a failed build.
+- `CalendarTest`: NYSE holidays and early closes for 2026, open/closed checks, local buckets.
+- `workers/portfolio-snapshot/worker.test.mjs` (`node --test workers/portfolio-snapshot/worker.test.mjs`):
+  device pairing, scopes, revocation and recent transactions.
 
-- Workflow: `.github/workflows/android.yml`. Runs on every push that touches `android/` or the
-  workflow, on any branch, and on demand (Actions > Android > Run workflow).
-- Every run attaches the APK to the run (Artifacts, kept 14 days). On `main`, with the signing secrets
-  set, it also creates the release `android-v<run number>`.
+## 6. Build, signing and install
+
+- Workflow: `.github/workflows/android.yml`. Runs on every push that touches `android/`, `tracker.js`
+  or the workflow, on any branch, and on demand. Unit tests first, then the APK; Kotlin errors appear
+  as annotations on the commit.
+- Every run attaches the APK to the run (Artifacts, 14 days). On `main`, with the signing secrets set,
+  it also creates the release `android-v<run number>`; the app offers it in the Tracker tab and in
+  Settings, and installs it with Android's confirmation.
 - `versionCode` is the workflow run number, so each build installs over the previous one.
 - Signing secrets (repository secrets): `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
-  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. The keystore never enters the repository
-  (`*.jks` is ignored). Keep a copy of it and of its password outside GitHub: without the same key
-  Android refuses an update, and the app has to be uninstalled (losing its local data) and installed again.
-- Without the secrets the workflow builds a debug APK (application id `io.github.brunohp89.portfolio.debug`),
-  signed with a throwaway key: fine to try once, but it cannot update itself.
-- Versions in use (latest stable on 2026-12-02): Gradle 9.9.3, Android Gradle Plugin 9.5.3, Kotlin 2.4.21,
-  Compose BOM 2026.11.01, compileSdk 37.2 (Compose 1.13 requires it), targetSdk 37, minSdk 31.
-- Local build (optional, any OS with JDK 21 and the Android SDK): `cd android && ./gradlew assembleDebug`.
+  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Keep a copy of the keystore and its password outside
+  GitHub: without the same key Android refuses an update.
+- Versions in use (latest stable on 2026-12-02): Gradle 9.9.3, Android Gradle Plugin 9.5.3, Kotlin
+  2.4.21, Compose BOM 2026.11.01, compileSdk 37.2, targetSdk 37, minSdk 31; OkHttp 5.5.1,
+  kotlinx.serialization 1.13.0, coroutines 1.11.0, WorkManager 2.12.0, Biometric 1.1.0.
+
+## 7. Brief summary (plugin change)
+
+`docs/android/brief-plugin/` holds `brief_summary.py` and the SKILL.md step that writes
+`portfolio_brief_summary.json` to the Drive folder. The plugin lives in claude.ai, so the change is
+installed by hand (see the README there). Until then the Brief tab shows the full brief and the
+numbers from the tracker snapshot.

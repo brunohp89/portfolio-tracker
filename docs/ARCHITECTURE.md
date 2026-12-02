@@ -480,6 +480,23 @@ logins of the household). One more bank is read only through Wallet.
   is set. Counted in the totals and in the net worth.
 - **Settings modal:** time zone, Yahoo proxy URL and token, Finnhub key, poll interval, snapshot import/export.
 
+### 4.6 Routes for the Android app
+
+Added on 2026-12-02, all behind the same `Authorization: Bearer` check:
+
+- `POST /app/pair` `{name, scope}` (main `TOKEN` only) issues a device token; `scope` is `full` (every
+  route) or `notify` (only `GET /transactions/recent`, `/wallet`, `/check`, `/brief/summary`, and
+  revoking itself). `GET /app/devices` lists devices, never tokens; `POST /app/devices/revoke` `{id}`
+  removes one (the main token any, a device only itself).
+- `GET /transactions/recent?days=N` (1-30, default 14): every account of `/wallet` in one list with
+  stable ids (`plaid:<transaction_id>`, `wallet:<record id>`); a posted Plaid transaction carries the
+  `pendingId` of the pending one it replaced. Plaid items come from the last Plaid read (no extra Plaid
+  call), Wallet items from one records call cached 2 minutes. `/accounts/transactions` entries of Plaid
+  accounts now also carry `id` and `pendingId`.
+- `GET /brief/xlsx`: the newest `Portfolio_Data_*` Google Sheet of the folder, exported as .xlsx.
+- `GET /brief/summary`: `portfolio_brief_summary.json`, written by the brief once the plugin change in
+  `docs/android/brief-plugin/` is installed (404 until then).
+
 ## 5. Refresh cadence
 
 | Layer | Cadence |
@@ -489,6 +506,7 @@ logins of the household). One more bank is read only through Wallet.
 | Crypto prices | real time (Coinbase WS) |
 | Stock and ETF prices | real time trades (Finnhub) + Yahoo poll every 30 s with the market open |
 | Bank balances in the PWA | on open, on foreground, every 10 min; "Aggiorna ora" forces it (max once a minute) |
+| Android app background check | about every 15 minutes (WorkManager), with the notify token |
 | Worker `/wallet` cache | 10 min, per Worker isolate; forced reads always rebuild it (the Wallet call itself keeps a 1 min floor: a Wallet read younger than that is reused) |
 | Plaid balances | real time at most every 5 min per bank (`/accounts/balance/get`), otherwise Plaid's latest refresh (`/accounts/get`); Plaid answers are cached for all Worker isolates in `PLAID_KV` (`plaid:summary`), so Plaid is called at most once per 10 min, plus each forced read |
 | Plaid pending list | Plaid's own transaction updates, typically a few times a day; "Aggiorna ora" asks for one now (`/transactions/refresh`, max once per 5 min per bank) |
@@ -510,7 +528,7 @@ Worker `portfolio-snapshot` (Cloudflare → Workers → Settings → Variables a
 | `PLAID_SECRET` | secret | Plaid Production secret |
 | `PLAID_ENV` | text, optional | `production` (default) or `sandbox` |
 | `PLAID_COUNTRY_CODES` | text | comma-separated Plaid country codes for Link and the institution search (kept out of the code) |
-| `PLAID_KV` | KV binding | namespace `portfolio-plaid`: `item:<item_id>` (one per linked bank: access token, institution, products), `names` (custom account names), `manual` (manual accounts), `drawings` (chart markers and levels), `indicators` (chart indicators), `labels` (private display labels), `plaid:summary` (shared Plaid cache), `wallet:last` (last good Wallet read) |
+| `PLAID_KV` | KV binding | namespace `portfolio-plaid`: `item:<item_id>` (one per linked bank: access token, institution, products), `names` (custom account names), `manual` (manual accounts), `drawings` (chart markers and levels), `indicators` (chart indicators), `labels` (private display labels), `plaid:summary` (shared Plaid cache), `wallet:last` (last good Wallet read), `devices` (Android app device tokens: SHA-256 only) |
 
 Elsewhere:
 
@@ -519,6 +537,8 @@ Elsewhere:
   OAuth), `pt.settings` and other UI preferences.
 - **Snapshot `config`:** Yahoo proxy URL and Finnhub key, written by the brief.
 - **Brief:** `config.json` in the plugin; constants (artifact URL, Drive folder ids) in `SKILL.md`.
+- **Android app:** Worker URL and sealed device tokens in the app's private preferences (no backups);
+  device token hashes in `PLAID_KV` (`devices`). See `docs/ANDROID.md`.
 - **CLI:** `WALLET_API_TOKEN` and optional `WALLET_CREDIT_LIMITS` environment variables.
 
 ## 7. Security model

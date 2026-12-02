@@ -64,6 +64,8 @@ class DataViewModel(application: Application) : AndroidViewModel(application) {
     fun attach(api: WorkerApi) {
         if (this.api === api) return
         this.api = api
+        // A new unlock: the previous session's price feeds must not keep running.
+        if (this::tracker.isInitialized) tracker.stop()
         val app = getApplication<Application>().app
         accounts = AccountsModel(viewModelScope, api, app.cache)
         tracker = TrackerModel(viewModelScope, api, app)

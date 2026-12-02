@@ -148,7 +148,7 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
         }
         item { Kpis(live) }
         item { Eyebrow("Posizioni", Modifier.padding(top = 4.dp)) }
-        items(live.rows, key = { it.p.symbol + it.p.account }) { r ->
+        items(live.rows) { r ->
             Column {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
