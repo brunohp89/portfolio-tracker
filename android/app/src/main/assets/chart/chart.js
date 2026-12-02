@@ -170,6 +170,7 @@ function render(p, keepZoom) {
   bars = (p.bars || []).map((b) => ({ time: b[0], open: b[1], high: b[2], low: b[3], close: b[4] }));
   $('empty').style.display = bars.length ? 'none' : 'flex';
   const zoom = keepZoom ? chart.timeScale().getVisibleLogicalRange() : null;
+  chart.applyOptions({ timeScale: { timeVisible: p.interval === '1h' || p.interval === '4h' } });
   makeMain(p.type === 'line' ? 'line' : 'candle');
   main.setData(mainData());
   drawIndicators(p.indicators);
