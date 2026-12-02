@@ -13,6 +13,7 @@ serialization = "1.13.0"
 coroutines = "1.11.0"
 junit = "4.13.2"
 webkit = "1.18.0"
+plaidLink = "6.4.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -27,6 +28,7 @@ okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhtt
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
+plaid-link = { group = "com.plaid.link", name = "sdk-core", version.ref = "plaidLink" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 compose-ui = { group = "androidx.compose.ui", name = "ui" }

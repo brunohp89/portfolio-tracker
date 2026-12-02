@@ -30,6 +30,11 @@ class MainActivity : FragmentActivity() {
     /** Tab requested by a notification tap, consumed by the UI. */
     val requestedTab = MutableStateFlow<String?>(null)
 
+    /** Result of Plaid Link, consumed by the Conti screen. Registered at creation, as the SDK requires,
+     * so a result that arrives after the bank's OAuth page (even after a process restart) is delivered. */
+    val plaidResult = MutableStateFlow<com.plaid.link.result.LinkResult?>(null)
+    val plaidLauncher = registerForActivityResult(com.plaid.link.OpenPlaidLink()) { plaidResult.value = it }
+
     private val lockObserver = object : DefaultLifecycleObserver {
         private var backgroundSince = 0L
         override fun onStop(owner: LifecycleOwner) { backgroundSince = System.currentTimeMillis() }

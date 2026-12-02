@@ -95,6 +95,16 @@ fun MainShell(activity: MainActivity, api: WorkerApi, onDisconnect: () -> Unit) 
         activity.requestedTab.value = null
     }
     LaunchedEffect(Unit) { vm.update.check() }
+    // Plaid Link result (new bank or reconnection), delivered by the activity's launcher.
+    LaunchedEffect(Unit) {
+        activity.plaidResult.collect { r ->
+            if (r != null) {
+                activity.plaidResult.value = null
+                current = Section.Accounts
+                vm.accounts.onPlaidResult(activity.app, r)
+            }
+        }
+    }
     // Android 13+ shows notifications only after the user allows them: ask once, after pairing.
     val context = LocalContext.current
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }

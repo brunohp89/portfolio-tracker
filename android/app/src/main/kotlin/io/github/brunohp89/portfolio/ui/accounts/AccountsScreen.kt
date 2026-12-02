@@ -113,6 +113,19 @@ fun AccountsScreen(model: AccountsModel, onSettings: () -> Unit) {
     val uri = LocalUriHandler.current
     val w = st.wallet
     var pickLogoFor by remember { mutableStateOf<Row?>(null) }
+    var renameFor by remember { mutableStateOf<Row?>(null) }
+    var manualEdit by remember { mutableStateOf<io.github.brunohp89.portfolio.data.ManualAccount?>(null) }
+    var manualNew by remember { mutableStateOf(false) }
+    val note by model.actionNote.collectAsState()
+    val activity = androidx.compose.ui.platform.LocalContext.current.findMainActivity()
+    renameFor?.let { row ->
+        RenameDialog(row.name, row.account?.originalName, onSave = { n -> model.rename(row.id, n); renameFor = null }, onDismiss = { renameFor = null })
+    }
+    if (manualNew || manualEdit != null) {
+        val ex = manualEdit
+        ManualAccountDialog(ex, onSave = { a -> model.saveManual(a); manualNew = false; manualEdit = null },
+            onDelete = ex?.let { { model.deleteManual(it.id, it.name); manualEdit = null } }, onDismiss = { manualNew = false; manualEdit = null })
+    }
     pickLogoFor?.let { row ->
         LogoPicker(row.name, onSearch = model::searchInstitutions, onPick = { id -> model.setLogo(row.id, id); pickLogoFor = null }, onDismiss = { pickLogoFor = null })
     }
@@ -142,19 +155,32 @@ fun AccountsScreen(model: AccountsModel, onSettings: () -> Unit) {
         val broken = PeriodicCheck.brokenConnectors(w, Instant.now())
         items(broken.entries.toList(), key = { "warn-" + it.key }) { (key, text) ->
             val (title, body) = text.split('\n', limit = 2).let { it[0] to it.getOrNull(1) }
-            WarnBox(title, body, if (key.startsWith("plaid:")) "Riconnetti" else null, if (key.startsWith("plaid:")) ({ uri.openUri(MainActivity.PWA_URL) }) else null)
+            val itemId = key.removePrefix("plaid:")
+            WarnBox(title, body, if (key.startsWith("plaid:")) "Riconnetti" else null,
+                if (key.startsWith("plaid:")) ({ if (activity != null) model.startPlaid(activity, itemId) else uri.openUri(MainActivity.PWA_URL) }) else null)
         }
         if (st.error != null) item { ErrorLine(st.error!!) { model.load() } }
         if (st.forceNote != null) item { Muted(st.forceNote!!) }
+        note?.let { n -> item(key = "note") { Row(verticalAlignment = Alignment.CenterVertically) { Muted(n, Modifier.weight(1f)); TextButton(onClick = model::clearNote) { Text("OK") } } } }
         for (g in groups(w)) {
             item(key = "h-" + g.title) { Eyebrow(g.title, Modifier.padding(top = 4.dp)) }
             items(g.rows, key = { it.id }) { row ->
-                AccountRow(row, st.open[row.id], st.logos[row.id], onClick = { if (row.account != null) model.toggle(row.id) }, onPickLogo = { pickLogoFor = row })
+                AccountRow(row, st.open[row.id], st.logos[row.id], onClick = { if (row.account != null) model.toggle(row.id) else row.manual?.let { manualEdit = it } },
+                    onPickLogo = { pickLogoFor = row }, onRename = { renameFor = row })
             }
         }
         w.credit?.let { c ->
             item {
                 Muted("Utilizzo complessivo delle carte: ${Fmt.money(c.owed)} su ${Fmt.money(c.limit)} (${Fmt.pct((c.utilizationPct ?: 0.0) / 100, 1, signed = false)})")
+            }
+        }
+        item {
+            OutlinedButton(onClick = { manualNew = true }) { Text("Aggiungi conto manuale") }
+        }
+        w.plaid?.takeIf { it.configured }?.let { p ->
+            item(key = "plaid") {
+                PlaidSection(p.items, onReconnect = { id -> if (activity != null) model.startPlaid(activity, id) },
+                    onLink = { if (activity != null) model.startPlaid(activity, null) }, onSearch = model::searchInstitutions)
             }
         }
         item { Legend() }
@@ -188,13 +214,13 @@ private fun Summary(w: WalletResponse, st: AccountsState) {
 }
 
 @Composable
-private fun AccountRow(row: Row, detail: DetailState?, logo: io.github.brunohp89.portfolio.data.BankLogo?, onClick: () -> Unit, onPickLogo: () -> Unit) {
+private fun AccountRow(row: Row, detail: DetailState?, logo: io.github.brunohp89.portfolio.data.BankLogo?, onClick: () -> Unit, onPickLogo: () -> Unit, onRename: () -> Unit) {
     val a = row.account
     val m = PortfolioThemeExtras.market
     Column(Modifier.fillMaxWidth()) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(enabled = a != null, onClick = onClick).padding(vertical = 8.dp),
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(onClick = onClick).padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -222,7 +248,8 @@ private fun AccountRow(row: Row, detail: DetailState?, logo: io.github.brunohp89
             Detail(detail, row.currency)
             Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Muted("Logo: " + (logo?.name ?: "nessuno"), Modifier.weight(1f))
-                TextButton(onClick = onPickLogo) { Text("Cambia logo") }
+                TextButton(onClick = onRename) { Text("Rinomina") }
+                TextButton(onClick = onPickLogo) { Text("Logo") }
             }
         }
     }
@@ -343,4 +370,12 @@ private fun Detail(d: DetailState, currency: String) {
 private fun Legend() {
     Muted("P = Plaid (saldo della banca, in sospeso incluso) · W = sincronizzazione Wallet · M = inserito a mano. " +
         "Pallino verde = saldo letto in tempo reale. ✓ la banca conferma il sospeso, ? non coincide, ≈ dedotto dal disponibile.")
+}
+
+
+/** The MainActivity behind a Compose context (Plaid Link needs it), or null. */
+fun android.content.Context.findMainActivity(): MainActivity? = when (this) {
+    is MainActivity -> this
+    is android.content.ContextWrapper -> baseContext.findMainActivity()
+    else -> null
 }

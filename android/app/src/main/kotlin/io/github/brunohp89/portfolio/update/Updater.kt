@@ -24,25 +24,29 @@ data class Release(val versionCode: Int, val name: String, val apkUrl: String, v
  * the user to confirm; Android also refuses an APK signed with a different key.
  */
 object Updater {
-    private const val LATEST = "https://api.github.com/repos/brunohp89/portfolio-tracker/releases/latest"
+    private const val RELEASES = "https://api.github.com/repos/brunohp89/portfolio-tracker/releases?per_page=15"
     private val TAG = Regex("""^android-v(\d+)$""")
 
     @Serializable
-    private data class GhRelease(val tag_name: String = "", val name: String? = null, val html_url: String = "", val assets: List<GhAsset> = emptyList())
+    private data class GhRelease(val tag_name: String = "", val name: String? = null, val html_url: String = "", val draft: Boolean = false, val prerelease: Boolean = false, val assets: List<GhAsset> = emptyList())
 
     @Serializable
     private data class GhAsset(val name: String = "", val browser_download_url: String = "", val size: Long = 0)
 
-    /** Latest release when it is newer than this build, else null. */
+    /** The highest-numbered release (by its android-v<N> tag) when newer than this build, else null. */
     suspend fun newer(): Release? = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(LATEST).header("Accept", "application/vnd.github+json").build()
+        val req = Request.Builder().url(RELEASES).header("Accept", "application/vnd.github+json").build()
         Http.client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) throw IOException("GitHub ha risposto ${res.code}")
-            val r = AppJson.decodeFromString<GhRelease>(res.body.string())
-            val code = TAG.find(r.tag_name)?.groupValues?.get(1)?.toIntOrNull() ?: return@withContext null
-            val apk = r.assets.firstOrNull { it.name.endsWith(".apk") } ?: return@withContext null
-            if (code <= BuildConfig.VERSION_CODE) null
-            else Release(code, r.name ?: r.tag_name, apk.browser_download_url, r.html_url, apk.size)
+            val best = AppJson.decodeFromString<List<GhRelease>>(res.body.string())
+                .filter { !it.draft && !it.prerelease }
+                .mapNotNull { r ->
+                    val code = TAG.find(r.tag_name)?.groupValues?.get(1)?.toIntOrNull() ?: return@mapNotNull null
+                    val apk = r.assets.firstOrNull { it.name.endsWith(".apk") } ?: return@mapNotNull null
+                    Release(code, r.name ?: r.tag_name, apk.browser_download_url, r.html_url, apk.size)
+                }
+                .maxByOrNull { it.versionCode } ?: return@withContext null
+            if (best.versionCode <= BuildConfig.VERSION_CODE) null else best
         }
     }
 

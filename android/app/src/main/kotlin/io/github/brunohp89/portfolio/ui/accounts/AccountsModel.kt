@@ -1,5 +1,6 @@
 package io.github.brunohp89.portfolio.ui.accounts
 
+import io.github.brunohp89.portfolio.app
 import io.github.brunohp89.portfolio.data.AccountTransactions
 import io.github.brunohp89.portfolio.data.AppJson
 import io.github.brunohp89.portfolio.data.Cache
@@ -67,6 +68,76 @@ class AccountsModel(private val scope: CoroutineScope, private val api: WorkerAp
     fun setLogo(accountId: String, institutionId: String?) {
         scope.launch {
             runCatching { api.setLogo(accountId, institutionId) }.getOrNull()?.let { l -> _state.update { it.copy(logos = l.logos) } }
+        }
+    }
+
+    // ---------- manual accounts and names (shared with the PWA) ----------
+
+    private val _busy = MutableStateFlow<String?>(null)
+    /** Message of the last edit or Plaid action, shown under the header. */
+    val actionNote: StateFlow<String?> = _busy.asStateFlow()
+    fun clearNote() { _busy.value = null }
+
+    fun saveManual(a: io.github.brunohp89.portfolio.data.ManualAccount) = edit("Conto \"${a.name}\" salvato") {
+        val list = api.manualUpsert(a)
+        _state.update { s -> s.copy(wallet = s.wallet?.copy(manual = list)) }
+    }
+
+    fun deleteManual(id: String, name: String) = edit("Conto \"$name\" eliminato") {
+        val list = api.manualDelete(id)
+        _state.update { s -> s.copy(wallet = s.wallet?.copy(manual = list)) }
+    }
+
+    fun rename(id: String, name: String) = edit(if (name.isBlank()) "Nome originale ripristinato" else "Rinominato in \"$name\"") {
+        api.rename(id, name.trim())
+        load(fresh = false)
+    }
+
+    private fun edit(done: String, block: suspend () -> Unit) {
+        scope.launch {
+            _busy.value = "Salvataggio…"
+            _busy.value = runCatching { block() }.fold({ done }, { "Non salvato: " + it.userMessage() })
+        }
+    }
+
+    // ---------- Plaid Link ----------
+
+    /** Opens Plaid Link: a new bank ([itemId] null, uses one of the plan's Items) or update mode for a linked one. */
+    fun startPlaid(activity: io.github.brunohp89.portfolio.MainActivity, itemId: String?) {
+        scope.launch {
+            _busy.value = "Apro Plaid…"
+            try {
+                val token = api.plaidLinkToken(itemId, activity.packageName)
+                activity.app.store.putString(PENDING_ITEM, itemId ?: "")
+                val config = com.plaid.link.configuration.LinkTokenConfiguration.Builder().token(token).build()
+                val session = com.plaid.link.Plaid.createPlaidLinkSession(activity.application, config)
+                activity.plaidLauncher.launch(session)
+                _busy.value = null
+            } catch (e: Exception) {
+                _busy.value = "Plaid non si è aperto: " + e.userMessage()
+            }
+        }
+    }
+
+    fun onPlaidResult(app: io.github.brunohp89.portfolio.PortfolioApplication, result: com.plaid.link.result.LinkResult) {
+        val pending = app.store.getString(PENDING_ITEM)
+        app.store.putString(PENDING_ITEM, null)
+        when (result) {
+            is com.plaid.link.result.LinkSuccess -> scope.launch {
+                val name = result.metadata.institution?.name
+                if (pending.isNullOrEmpty()) {
+                    _busy.value = "Collego ${name ?: "la banca"}…"
+                    _busy.value = runCatching { api.plaidExchange(result.publicToken, name) }
+                        .fold({ "${name ?: "Banca"} collegata: i saldi arrivano tra poco." }, { "Collegamento non completato: " + it.userMessage() })
+                } else {
+                    _busy.value = "${name ?: "Banca"} ricollegata."
+                }
+                load(fresh = true)
+            }
+            is com.plaid.link.result.LinkExit -> {
+                val err = result.error
+                _busy.value = if (err != null) "Plaid: " + (err.displayMessage ?: err.errorMessage) else null
+            }
         }
     }
 
@@ -138,6 +209,7 @@ class AccountsModel(private val scope: CoroutineScope, private val api: WorkerAp
     }
 
     companion object {
+        private const val PENDING_ITEM = "plaid.pendingItem"
         private const val CACHE_KEY = "wallet"
         private const val STALE_MS = 10 * 60 * 1000L
         private const val FORCE_MIN_MS = 60 * 1000L

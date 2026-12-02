@@ -238,3 +238,6 @@ data class Institution(val id: String, val name: String, val products: List<Stri
 
 @Serializable
 data class InstitutionsResponse(val ok: Boolean = false, val institutions: List<Institution> = emptyList())
+
+@Serializable
+data class ManualListResponse(val ok: Boolean = false, val accounts: List<ManualAccount> = emptyList())

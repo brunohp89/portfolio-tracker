@@ -88,6 +88,32 @@ class WorkerApi(baseUrl: String, private val token: String) {
     suspend fun searchInstitutions(query: String): List<Institution> =
         AppJson.decodeFromString<InstitutionsResponse>(getText("/plaid/institutions?q=" + java.net.URLEncoder.encode(query, "UTF-8"))).institutions
 
+    // ---------- edits (shared with the PWA through the Worker) ----------
+
+    /** Creates or updates a manual account; answers the whole list. */
+    suspend fun manualUpsert(a: ManualAccount): List<ManualAccount> = AppJson.decodeFromString<ManualListResponse>(
+        post("/accounts/manual", buildJsonObject {
+            put("op", "upsert")
+            put("account", buildJsonObject { put("id", a.id); put("name", a.name); put("amount", a.amount); put("currency", a.currency) })
+        }.toString()),
+    ).accounts
+
+    suspend fun manualDelete(id: String): List<ManualAccount> =
+        AppJson.decodeFromString<ManualListResponse>(post("/accounts/manual", buildJsonObject { put("op", "delete"); put("id", id) }.toString())).accounts
+
+    /** Custom display name of an account for every device; empty restores the bank's name. */
+    suspend fun rename(id: String, name: String): String = post("/accounts/rename", buildJsonObject { put("id", id); put("name", name) }.toString())
+
+    /** Link token for Plaid Link on Android (itemId = update mode, to re-authorise a linked bank). */
+    suspend fun plaidLinkToken(itemId: String?, packageName: String): String {
+        val body = buildJsonObject { if (itemId != null) put("itemId", itemId); put("androidPackageName", packageName) }
+        val obj = AppJson.parseToJsonElement(post("/plaid/link-token", body.toString())).jsonObject
+        return obj["linkToken"]?.jsonPrimitive?.contentOrNull ?: throw WorkerException(502, "plaid_error", "Il Worker non ha restituito il link token")
+    }
+
+    suspend fun plaidExchange(publicToken: String, institutionName: String?): String =
+        post("/plaid/exchange", buildJsonObject { put("publicToken", publicToken); if (institutionName != null) put("institutionName", institutionName) }.toString())
+
     suspend fun pair(deviceName: String, scope: String): PairResponse =
         AppJson.decodeFromString(post("/app/pair", AppJson.encodeToString(mapOf("name" to deviceName, "scope" to scope))))
 
