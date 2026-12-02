@@ -138,7 +138,7 @@ private fun LockScreen(busy: Boolean, message: String?, onDismissMessage: () -> 
 private fun AppMark() {
     Box(
         Modifier.size(60.dp).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(R.drawable.ic_tab_tracker), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))

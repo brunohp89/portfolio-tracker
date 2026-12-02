@@ -20,7 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
+import io.github.brunohp89.portfolio.ui.AppSwitch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,6 +65,7 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
     val crypto by model.cryptoStatus.collectAsState()
     val stocks by model.stocksStatus.collectAsState()
     var clock by remember { mutableStateOf(Nyse.countdown()) }
+    var chartError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { while (true) { clock = Nyse.countdown(); delay(30_000) } }
     val snap = st.snapshot
     val k = live.kpis
@@ -78,11 +79,11 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
             ScreenHeader("Tracker") {
                 val ok = crypto == FeedStatus.OK || stocks == FeedStatus.OK
                 Row(
-                    Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
+                    Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(999.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    StatusDot(if (ok) PortfolioThemeExtras.market.up else MaterialTheme.colorScheme.outline)
+                    StatusDot(if (ok) PortfolioThemeExtras.market.up else MaterialTheme.colorScheme.outlineVariant)
                     Text(clock, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 SettingsButton(onSettings)
@@ -133,16 +134,17 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                     ChipRow(st.interval.allRanges.map { it to RANGE_LABEL.getValue(it) }, st.range, model::setRange)
                 }
                 Box(Modifier.fillMaxWidth().height(if ((st.chartPayload?.contains("\"rsi\"") == true) || (st.chartPayload?.contains("\"macd\"") == true)) 380.dp else 300.dp)) {
-                    ChartView(st.chartPayload, st.chartVersion, live.lastBar, Modifier.fillMaxSize())
+                    ChartView(st.chartPayload, st.chartVersion, live.lastBar, onError = { chartError = it }, modifier = Modifier.fillMaxSize())
                     if (st.chartLoading) CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp), strokeWidth = 2.dp)
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChipRow(listOf("candle" to "Candele", "line" to "Linea"), if (st.candles) "candle" else "line", { model.setCandles(it == "candle") })
                     Box(Modifier.weight(1f))
                     Muted("Storico reale")
-                    Switch(checked = st.realValue, onCheckedChange = model::setReal, enabled = !st.interval.intraday)
+                    AppSwitch(checked = st.realValue, onCheckedChange = model::setReal, enabled = !st.interval.intraday)
                 }
                 st.chartNote?.let { Muted(it) }
+                chartError?.let { Text("Errore del grafico: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 Muted("Indicatori, marker e livelli si modificano nella PWA e compaiono qui.")
             }
         }
@@ -150,7 +152,7 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
         item { Eyebrow("Posizioni", Modifier.padding(top = 4.dp)) }
         items(live.rows) { r ->
             Column {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(r.p.symbol, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)

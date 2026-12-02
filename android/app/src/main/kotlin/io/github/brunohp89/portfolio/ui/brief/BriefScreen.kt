@@ -126,7 +126,7 @@ fun BriefScreen(model: BriefModel, tracker: TrackerModel, onSettings: () -> Unit
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Allocazione", style = MaterialTheme.typography.titleMedium)
-                    val colors = listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onSurfaceVariant, io.github.brunohp89.portfolio.ui.theme.PortfolioThemeExtras.market.warn, MaterialTheme.colorScheme.outline)
+                    val colors = listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onSurfaceVariant, io.github.brunohp89.portfolio.ui.theme.PortfolioThemeExtras.market.warn, MaterialTheme.colorScheme.outlineVariant)
                     Row(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         s!!.allocation.forEachIndexed { i, a -> Box(Modifier.weight(a.weight.toFloat().coerceAtLeast(0.001f)).height(10.dp).background(colors[i % colors.size])) }
                     }

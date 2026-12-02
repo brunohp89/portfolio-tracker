@@ -3,6 +3,7 @@
 // updateLast(json). Indicator math is the same as tracker.js (SMA, EMA seeded with SMA, Bollinger
 // with population SD, Wilder's RSI, MACD), so values match the PWA.
 'use strict';
+window.addEventListener('error', (e) => console.error(String(e.message || e)));
 const LWC = window.LightweightCharts;
 const $ = (id) => document.getElementById(id);
 let theme = { bg: '#0F1115', text: '#9BA2AE', grid: '#1E222A', border: '#2A2F38', up: '#5CC197', down: '#EE8A78', accent: '#8FB0EA', fg: '#E8EAEE', legendBg: 'rgba(15,17,21,.72)' };

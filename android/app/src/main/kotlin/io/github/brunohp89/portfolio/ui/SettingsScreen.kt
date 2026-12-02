@@ -23,7 +23,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -77,7 +76,7 @@ fun SettingsScreen(api: WorkerApi, update: UpdateModel, onBack: () -> Unit, onDi
         }
         Toggle("Blocca screenshot e anteprima", "Nasconde l'app nelle app recenti e impedisce gli screenshot", s.blockScreenshots) { v -> store.updateSettings { it.copy(blockScreenshots = v) } }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Eyebrow("Notifiche")
         if (!canNotify) {
             WarnBox("Notifiche disattivate", "Android non permette ancora all'app di mostrarle", "Attiva", { askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) })
@@ -104,11 +103,11 @@ fun SettingsScreen(api: WorkerApi, update: UpdateModel, onBack: () -> Unit, onDi
             context.startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
         }) { Text("Apri le impostazioni dell'app") }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Eyebrow("Prezzi")
         Toggle("Prezzi azionari live (Finnhub)", "Senza, i prezzi arrivano da Yahoo ogni 30 secondi", s.finnhubEnabled) { v -> store.updateSettings { it.copy(finnhubEnabled = v) } }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Eyebrow("Versione")
         Text("Portfolio ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
         when {
@@ -119,7 +118,7 @@ fun SettingsScreen(api: WorkerApi, update: UpdateModel, onBack: () -> Unit, onDi
         if (up.upToDate) Muted("Hai l'ultima versione.")
         up.error?.let { ErrorLine(it) }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Eyebrow("Dispositivi collegati al Worker")
         val list = devices
         if (list == null) Muted("Elenco non disponibile")
@@ -148,6 +147,6 @@ private fun Toggle(title: String, sub: String?, checked: Boolean, onChange: (Boo
             Text(title, style = MaterialTheme.typography.bodyMedium)
             if (sub != null) Muted(sub)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        AppSwitch(checked = checked, onCheckedChange = onChange)
     }
 }

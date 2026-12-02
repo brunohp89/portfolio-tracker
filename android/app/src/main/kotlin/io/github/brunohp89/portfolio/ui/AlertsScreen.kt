@@ -95,7 +95,7 @@ private fun AlertRow(a: Alert) {
         else -> Triple(R.drawable.ic_tab_accounts, MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Column {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(36.dp).clip(CircleShape).background(bg), contentAlignment = Alignment.Center) {
                 Icon(painterResource(icon), contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))

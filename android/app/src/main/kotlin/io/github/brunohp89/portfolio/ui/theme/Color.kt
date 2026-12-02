@@ -14,6 +14,8 @@ internal object GraphiteDark {
     val surface = Color(0xFF171A20)
     val surfaceHigh = Color(0xFF1E222A)
     val outline = Color(0xFF2A2F38)
+    /** Borders that must be seen (fields, unchecked controls). */
+    val outlineStrong = Color(0xFF4A515E)
     val onSurface = Color(0xFFE8EAEE)
     val onSurfaceMuted = Color(0xFF9BA2AE)
     val accent = Color(0xFF8FB0EA)
@@ -28,6 +30,7 @@ internal object GraphiteLight {
     val surface = Color(0xFFFFFFFF)
     val surfaceHigh = Color(0xFFEEF0F3)
     val outline = Color(0xFFE1E4E9)
+    val outlineStrong = Color(0xFFB3B9C3)
     val onSurface = Color(0xFF15181D)
     val onSurfaceMuted = Color(0xFF5B6270)
     val accent = Color(0xFF2D5BB5)

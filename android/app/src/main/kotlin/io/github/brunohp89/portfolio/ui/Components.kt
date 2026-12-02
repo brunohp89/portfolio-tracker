@@ -165,7 +165,7 @@ fun ChipRow(options: List<Pair<String, String>>, selected: String?, onSelect: (S
                 Modifier
                     .heightIn(min = 32.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .border(1.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+                    .border(1.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                     .clickable { onSelect(key) }
                     .padding(horizontal = 9.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
@@ -211,3 +211,25 @@ fun ErrorLine(text: String, onRetry: (() -> Unit)? = null) {
 
 @Composable
 fun HSpace(w: Int) = Box(Modifier.width(w.dp))
+
+/** Graphite switch: accent track when on; a visible thumb and border when off, in both themes. */
+@Composable
+fun AppSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enabled: Boolean = true) {
+    val c = MaterialTheme.colorScheme
+    androidx.compose.material3.Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        enabled = enabled,
+        colors = androidx.compose.material3.SwitchDefaults.colors(
+            checkedThumbColor = c.onPrimary,
+            checkedTrackColor = c.primary,
+            checkedBorderColor = c.primary,
+            uncheckedThumbColor = c.onSurfaceVariant,
+            uncheckedTrackColor = c.surfaceContainerHigh,
+            uncheckedBorderColor = c.outline,
+            disabledUncheckedThumbColor = c.onSurfaceVariant.copy(alpha = 0.4f),
+            disabledUncheckedTrackColor = c.surfaceContainerHigh,
+            disabledUncheckedBorderColor = c.outlineVariant,
+        ),
+    )
+}

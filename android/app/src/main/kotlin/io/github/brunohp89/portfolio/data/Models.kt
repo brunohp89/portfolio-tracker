@@ -224,3 +224,17 @@ data class Projection(val date: String? = null, val value: Double? = null, val s
 
 @Serializable
 data class AllocationSlice(val label: String, val weight: Double)
+
+// ---------- /institutions/logos, /plaid/institutions ----------
+
+@Serializable
+data class BankLogo(val name: String? = null, val color: String? = null, val logo: String? = null)
+
+@Serializable
+data class LogosResponse(val ok: Boolean = false, val logos: Map<String, BankLogo> = emptyMap())
+
+@Serializable
+data class Institution(val id: String, val name: String, val products: List<String> = emptyList(), val oauth: Boolean = false)
+
+@Serializable
+data class InstitutionsResponse(val ok: Boolean = false, val institutions: List<Institution> = emptyList())

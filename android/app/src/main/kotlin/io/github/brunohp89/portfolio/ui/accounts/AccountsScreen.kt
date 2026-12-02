@@ -26,6 +26,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.ImeAction
+import io.github.brunohp89.portfolio.data.userMessage
+import io.github.brunohp89.portfolio.ui.BankAvatar
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,6 +112,10 @@ fun AccountsScreen(model: AccountsModel, onSettings: () -> Unit) {
     val st by model.state.collectAsState()
     val uri = LocalUriHandler.current
     val w = st.wallet
+    var pickLogoFor by remember { mutableStateOf<Row?>(null) }
+    pickLogoFor?.let { row ->
+        LogoPicker(row.name, onSearch = model::searchInstitutions, onPick = { id -> model.setLogo(row.id, id); pickLogoFor = null }, onDismiss = { pickLogoFor = null })
+    }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
@@ -131,7 +149,7 @@ fun AccountsScreen(model: AccountsModel, onSettings: () -> Unit) {
         for (g in groups(w)) {
             item(key = "h-" + g.title) { Eyebrow(g.title, Modifier.padding(top = 4.dp)) }
             items(g.rows, key = { it.id }) { row ->
-                AccountRow(row, st.open[row.id], onClick = { if (row.account != null) model.toggle(row.id) })
+                AccountRow(row, st.open[row.id], st.logos[row.id], onClick = { if (row.account != null) model.toggle(row.id) }, onPickLogo = { pickLogoFor = row })
             }
         }
         w.credit?.let { c ->
@@ -170,16 +188,17 @@ private fun Summary(w: WalletResponse, st: AccountsState) {
 }
 
 @Composable
-private fun AccountRow(row: Row, detail: DetailState?, onClick: () -> Unit) {
+private fun AccountRow(row: Row, detail: DetailState?, logo: io.github.brunohp89.portfolio.data.BankLogo?, onClick: () -> Unit, onPickLogo: () -> Unit) {
     val a = row.account
     val m = PortfolioThemeExtras.market
     Column(Modifier.fillMaxWidth()) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Row(
             Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(enabled = a != null, onClick = onClick).padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            BankAvatar(logo, a?.institution ?: row.name)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(row.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -199,8 +218,50 @@ private fun AccountRow(row: Row, detail: DetailState?, onClick: () -> Unit) {
             }
             Muted("${Fmt.pct(pct.toDouble(), 0, signed = false)} del limite di ${Fmt.money(credit.limit, row.currency)}", Modifier.padding(top = 4.dp, bottom = 8.dp))
         }
-        if (detail != null) Detail(detail, row.currency)
+        if (detail != null) {
+            Detail(detail, row.currency)
+            Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Muted("Logo: " + (logo?.name ?: "nessuno"), Modifier.weight(1f))
+                TextButton(onClick = onPickLogo) { Text("Cambia logo") }
+            }
+        }
     }
+}
+
+/** Search Plaid's institution list (read only) and pick the bank whose logo an account shows. */
+@Composable
+private fun LogoPicker(accountName: String, onSearch: suspend (String) -> List<io.github.brunohp89.portfolio.data.Institution>, onPick: (String?) -> Unit, onDismiss: () -> Unit) {
+    var q by remember { mutableStateOf(accountName) }
+    var results by remember { mutableStateOf<List<io.github.brunohp89.portfolio.data.Institution>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun search() {
+        scope.launch {
+            error = null
+            results = null
+            runCatching { onSearch(q) }.onSuccess { results = it }.onFailure { error = it.userMessage() }
+        }
+    }
+    LaunchedEffect(Unit) { if (q.length >= 2) search() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Logo di $accountName") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(q, { q = it }, singleLine = true, label = { Text("Cerca la banca") }, modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { search() }))
+                error?.let { ErrorLine(it) }
+                val list = results
+                if (list == null && error == null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                if (list != null && list.isEmpty()) Muted("Nessun istituto trovato")
+                list?.forEach { inst ->
+                    Text(inst.name, Modifier.fillMaxWidth().clickable { onPick(inst.id) }.padding(vertical = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { search() }) { Text("Cerca") } },
+        dismissButton = { TextButton(onClick = { onPick(null) }) { Text("Togli logo") } },
+    )
 }
 
 private fun syncText(a: Account?): String {
@@ -230,7 +291,7 @@ private fun pendingText(a: Account?): String? {
 private fun SourceTag(t: String) {
     Text(
         t,
-        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
+        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

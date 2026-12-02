@@ -27,6 +27,7 @@ data class AccountsState(
     val forcing: Boolean = false,
     val forceNote: String? = null,
     val open: Map<String, DetailState> = emptyMap(),
+    val logos: Map<String, io.github.brunohp89.portfolio.data.BankLogo> = emptyMap(),
 )
 
 /**
@@ -46,7 +47,27 @@ class AccountsModel(private val scope: CoroutineScope, private val api: WorkerAp
                 _state.update { it.copy(wallet = w, fromCache = true) }
             }
         }
+        cache.get("logos")?.let { t -> runCatching { AppJson.decodeFromString<io.github.brunohp89.portfolio.data.LogosResponse>(t) }.getOrNull()?.let { l -> _state.update { it.copy(logos = l.logos) } } }
         load()
+        loadLogos()
+    }
+
+    private fun loadLogos() {
+        scope.launch {
+            runCatching { api.logos() }.getOrNull()?.let { (l, text) ->
+                cache.put("logos", text)
+                _state.update { it.copy(logos = l.logos) }
+            }
+        }
+    }
+
+    suspend fun searchInstitutions(q: String) = api.searchInstitutions(q)
+
+    /** Chooses (or clears, with null) the bank shown for an account. */
+    fun setLogo(accountId: String, institutionId: String?) {
+        scope.launch {
+            runCatching { api.setLogo(accountId, institutionId) }.getOrNull()?.let { l -> _state.update { it.copy(logos = l.logos) } }
+        }
     }
 
     fun loadIfStale() {

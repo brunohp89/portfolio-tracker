@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -74,6 +76,14 @@ class WorkerApi(baseUrl: String, private val token: String) {
         }
         target
     }
+
+    suspend fun logos(): Pair<LogosResponse, String> = getText("/institutions/logos").let { AppJson.decodeFromString<LogosResponse>(it) to it }
+
+    suspend fun setLogo(accountId: String, institutionId: String?): LogosResponse =
+        AppJson.decodeFromString(post("/institutions/logos", buildJsonObject { put("accountId", accountId); put("institutionId", institutionId) }.toString()))
+
+    suspend fun searchInstitutions(query: String): List<Institution> =
+        AppJson.decodeFromString<InstitutionsResponse>(getText("/plaid/institutions?q=" + java.net.URLEncoder.encode(query, "UTF-8"))).institutions
 
     suspend fun pair(deviceName: String, scope: String): PairResponse =
         AppJson.decodeFromString(post("/app/pair", AppJson.encodeToString(mapOf("name" to deviceName, "scope" to scope))))
