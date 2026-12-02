@@ -496,6 +496,15 @@ Added on 2026-12-02, all behind the same `Authorization: Bearer` check:
 - `GET /brief/xlsx`: the newest `Portfolio_Data_*` Google Sheet of the folder, exported as .xlsx.
 - `GET /brief/summary`: `portfolio_brief_summary.json`, written by the brief once the plugin change in
   `docs/android/brief-plugin/` is installed (404 until then).
+- `GET /brief/data`: `portfolio_brief_data.json`, every section of the brief as data, for the app's
+  native Brief tab (same plugin change; 404 until the file exists). Supports `If-None-Match`.
+- `GET /institutions/logos`: `{accountId: {name, color, logo}}` for the accounts of `/wallet`. Plaid
+  banks from Plaid's institution record (`/institutions/get_by_id` with optional metadata); other
+  accounts by name (every word of the institution name in the account name) or by a choice made by
+  hand. `POST /institutions/logos` `{accountId, institutionId|null}` sets or clears that choice. Kept in
+  `PLAID_KV` (`logos`).
+- `POST /plaid/link-token` also takes `androidPackageName`: the token is then made for Plaid's Android
+  SDK (`android_package_name`, no `redirect_uri`).
 
 ## 5. Refresh cadence
 
@@ -528,7 +537,7 @@ Worker `portfolio-snapshot` (Cloudflare → Workers → Settings → Variables a
 | `PLAID_SECRET` | secret | Plaid Production secret |
 | `PLAID_ENV` | text, optional | `production` (default) or `sandbox` |
 | `PLAID_COUNTRY_CODES` | text | comma-separated Plaid country codes for Link and the institution search (kept out of the code) |
-| `PLAID_KV` | KV binding | namespace `portfolio-plaid`: `item:<item_id>` (one per linked bank: access token, institution, products), `names` (custom account names), `manual` (manual accounts), `drawings` (chart markers and levels), `indicators` (chart indicators), `labels` (private display labels), `plaid:summary` (shared Plaid cache), `wallet:last` (last good Wallet read), `devices` (Android app device tokens: SHA-256 only) |
+| `PLAID_KV` | KV binding | namespace `portfolio-plaid`: `item:<item_id>` (one per linked bank: access token, institution, products), `names` (custom account names), `manual` (manual accounts), `drawings` (chart markers and levels), `indicators` (chart indicators), `labels` (private display labels), `plaid:summary` (shared Plaid cache), `wallet:last` (last good Wallet read), `devices` (Android app device tokens: SHA-256 only), `logos` (institution logos and the accounts matched by hand) |
 
 Elsewhere:
 

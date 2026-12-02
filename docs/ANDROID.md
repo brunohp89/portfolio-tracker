@@ -8,17 +8,26 @@ Plaid Items and the Wallet token already in place are reused as they are, and no
 
 | Tab | Content | Source |
 |---|---|---|
-| Tracker (first page) | Value of the view at live prices, day change, net worth and liquidity, candle or line chart (1h, 4h, 1G, 1S; periods up to Max and "since the last contribution"; real history), indicators, markers and levels, KPIs (total P&L, XIRR, TWR vs benchmark, open and closed P&L, dividends), positions | `/snapshot`, `/labels`, `/indicators`, `/drawings`, Yahoo through `yahoo-proxy`, Coinbase, Finnhub |
-| Conti | Net liquidity (USD, EUR), accounts by group with source (P, W, M), live dot, pending items and their check, credit use, transactions of an account, broken connectors with "Riconnetti" (opens the PWA), "Aggiorna ora" | `/wallet`, `/accounts/transactions` |
-| Brief | Summary of the night's brief (when the brief writes it), key figures, the full brief, PDF (Android print, "Salva come PDF"), XLSX | `/brief`, `/brief/summary`, `/brief/xlsx` |
+| Tracker (first page) | Value of the view (all, broker, crypto, or a custom set of symbols) at live prices, day change, net worth and liquidity, candle or line chart (1h, 4h, 1G, 1S; periods up to Max and "since the last contribution"; real history; $, % and log scale; deposits and withdrawals on the chart), indicators (add and remove, as in the PWA), markers and levels (add, erase, clear the view), ruler, KPIs (total P&L with its parts, XIRR, TWR vs benchmark, "Perdita / ES 95%"), positions (sort by value, day or P&L), closed positions | `/snapshot`, `/labels`, `/indicators`, `/drawings`, Yahoo through `yahoo-proxy`, Coinbase, Finnhub |
+| Conti | Net liquidity (USD, EUR), accounts by group with bank logo and source (P, W, M), live dot, pending items and their check, credit use, transactions of an account, rename an account, manual accounts (add, edit, delete), Plaid: linked banks with their state, "Riconnetti", link a new bank, institution search; "Aggiorna ora" | `/wallet`, `/accounts/transactions`, `/accounts/manual`, `/accounts/rename`, `/institutions/logos`, `/plaid/*` |
+| Brief | The whole brief as native screens (every section of the brief: figures, charts, tables), from `portfolio_brief_data.json`; the HTML brief as a fallback when that file is missing; PDF (Android print, "Salva come PDF"), XLSX | `/brief/data`, `/brief`, `/brief/summary`, `/brief/xlsx` |
 | Avvisi | History of every alert, filter by type, unread count on the tab | local |
 | Settings (gear) | Theme, screenshots, notification rules, Finnhub, version and updates, paired devices, disconnect | local and `/app/devices` |
 
-Not in the app (still in the PWA): editing indicators, markers, levels and manual accounts, renaming
-accounts, linking banks and "Riconnetti" itself, the custom symbol view, the "Perdita / ES 95%" KPI
-and the closed-positions table. Daily and weekly candles use daily bars for the whole history (the
-PWA splits the last year at local midnight with hourly bars), so a crypto daily candle can start a
-few hours off local midnight.
+Bank logos: for Plaid banks the Worker asks Plaid for the institution's logo and color
+(`/institutions/get_by_id`); for Wallet and manual accounts it matches the account name against the
+institution names, and a long press on the avatar picks the bank by hand. Accounts without a logo
+show their initials.
+
+Plaid Link in the app uses Plaid's Android SDK, which needs the app's package name allowed in the
+Plaid Dashboard (API settings, "Allowed Android package names"): `io.github.brunohp89.portfolio`
+for the signed release, `io.github.brunohp89.portfolio.debug` for debug builds. Without it Plaid
+refuses the link token and the app says so.
+
+Not in the app (still in the PWA): time zone setting, Yahoo proxy override, snapshot import and
+export, trade markers on the chart. Daily and weekly candles use daily bars for the whole history
+(the PWA splits the last year at local midnight with hourly bars), so a crypto daily candle can start
+a few hours off local midnight.
 
 ## 2. Security model
 
@@ -65,19 +74,19 @@ times a day, so "new" means "new since Plaid's last refresh", not real time.
 
 | Package | Content |
 |---|---|
-| `core` | Pure Kotlin, no Android: snapshot parser, KPI port of tracker.js (`Metrics`), bar aggregation, NYSE calendar and local time buckets |
+| `core` | Pure Kotlin, no Android: snapshot parser, KPI port of tracker.js (`Metrics`), expected shortfall (`Risk`), bar aggregation, NYSE calendar and local time buckets |
 | `data` | Worker client (OkHttp, kotlinx.serialization), models, preferences and encrypted cache |
 | `security` | Keystore keys and BiometricPrompt |
 | `tracker` | Market data (Yahoo through the proxy, Coinbase) and live prices (WebSockets, polling) |
 | `notify` | Background check, channels, alert history |
 | `update` | GitHub Releases check, download and installer |
-| `ui` | Compose screens: lock and pairing, Tracker, Conti, Brief, Avvisi, Settings |
-| `assets/chart` | Chart page: Lightweight Charts 5.2.1 (copy of the PWA's `lightweight-charts.js`) and `chart.js` |
+| `ui` | Compose screens: lock and pairing, Tracker, Conti (with Plaid Link and editors), Brief (native sections and charts in `ui/charts`), Avvisi, Settings |
+| `assets/chart` | Chart page: Lightweight Charts 5.2.1 (copy of the PWA's `lightweight-charts.js`) and `chart.js`, served from `https://appassets.androidplatform.net` (WebViewAssetLoader); taps of the drawing tools reach the app through the `AppBridge` message channel, open only to that origin |
 
 ## 5. Tests
 
 - `MetricsGoldenTest`: `android/tools/golden.mjs` extracts tracker.js's own functions (xirr,
-  irrStats, buildTwrBase, twrStats, benchStats, pnlParts, aggregate) and runs them on a synthetic
+  irrStats, buildTwrBase, twrStats, benchStats, pnlParts, aggregate, esReturns, esStats) and runs them on a synthetic
   snapshot (`android/tools/make_fixture.py`, invented numbers); the Kotlin port must match to 1e-9.
   When tracker.js's formulas change, regenerate `expected.json` (`node tools/golden.mjs > app/src/test/resources/golden/expected.json`
   from `android/`) and fix the port until the test passes. The workflow also runs on changes to
@@ -102,9 +111,10 @@ times a day, so "new" means "new since Plaid's last refresh", not real time.
   2.4.21, Compose BOM 2026.11.01, compileSdk 37.2, targetSdk 37, minSdk 31; OkHttp 5.5.1,
   kotlinx.serialization 1.13.0, coroutines 1.11.0, WorkManager 2.12.0, Biometric 1.1.0.
 
-## 7. Brief summary (plugin change)
+## 7. Brief data (plugin change)
 
-`docs/android/brief-plugin/` holds `brief_summary.py` and the SKILL.md step that writes
-`portfolio_brief_summary.json` to the Drive folder. The plugin lives in claude.ai, so the change is
-installed by hand (see the README there). Until then the Brief tab shows the full brief and the
-numbers from the tracker snapshot.
+`docs/android/brief-plugin/` holds `brief_data.py` (every section of the brief as JSON, written to
+`portfolio_brief_data.json`), `brief_summary.py` (the short summary for the notification, written to
+`portfolio_brief_summary.json`) and the SKILL.md step that writes both to the Drive folder. The plugin
+lives in claude.ai, so the change is installed by hand (see the README there). Until then the Brief
+tab shows the HTML brief, or the last `portfolio_brief_data.json` in the folder if one is there.
