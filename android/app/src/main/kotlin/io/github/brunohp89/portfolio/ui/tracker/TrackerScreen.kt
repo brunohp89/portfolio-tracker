@@ -1,6 +1,8 @@
 package io.github.brunohp89.portfolio.ui.tracker
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,26 +19,37 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import io.github.brunohp89.portfolio.ui.AppSwitch
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.brunohp89.portfolio.core.Nyse
 import io.github.brunohp89.portfolio.core.Scope
+import io.github.brunohp89.portfolio.data.AppJson
 import io.github.brunohp89.portfolio.tracker.FeedStatus
+import io.github.brunohp89.portfolio.ui.AppSwitch
 import io.github.brunohp89.portfolio.ui.ChangePill
 import io.github.brunohp89.portfolio.ui.ChipRow
 import io.github.brunohp89.portfolio.ui.ErrorLine
@@ -55,6 +68,45 @@ import io.github.brunohp89.portfolio.ui.accounts.liquidityUsd
 import io.github.brunohp89.portfolio.ui.signColor
 import io.github.brunohp89.portfolio.ui.theme.PortfolioThemeExtras
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlin.math.abs
+
+/** Indicator types and their parameters (same ranges as tracker.js and the Worker). */
+private data class Param(val key: String, val label: String, val def: Double, val min: Double, val max: Double)
+private val IND_TYPES = linkedMapOf(
+    "sma" to ("Media mobile semplice (SMA)" to listOf(Param("n", "Periodi", 20.0, 2.0, 400.0))),
+    "ema" to ("Media mobile esponenziale (EMA)" to listOf(Param("n", "Periodi", 50.0, 2.0, 400.0))),
+    "bb" to ("Bande di Bollinger" to listOf(Param("n", "Periodi", 20.0, 2.0, 400.0), Param("k", "Dev. std", 2.0, 0.5, 5.0))),
+    "rsi" to ("RSI" to listOf(Param("n", "Periodi", 14.0, 2.0, 100.0))),
+    "macd" to ("MACD" to listOf(Param("f", "Veloce", 12.0, 2.0, 100.0), Param("s", "Lenta", 26.0, 3.0, 200.0), Param("g", "Segnale", 9.0, 2.0, 100.0))),
+)
+
+private fun indName(o: JsonObject): String {
+    val type = (o["type"] as? JsonPrimitive)?.contentOrNull ?: "?"
+    val params = IND_TYPES[type]?.second.orEmpty().joinToString(", ") { p -> (o[p.key] as? JsonPrimitive)?.doubleOrNull?.let { v -> if (v % 1.0 == 0.0) v.toLong().toString() else v.toString() } ?: "" }
+    return type.uppercase() + " " + params
+}
+
+/** A tap of a drawing tool sent by the chart page. */
+private data class ChartTap(val tool: String, val time: Long?, val price: Double?, val hitKind: String?, val hitId: Long?, val hitText: String?)
+
+private fun parseTap(json: String): ChartTap? = runCatching {
+    val o = AppJson.parseToJsonElement(json).jsonObject
+    val hit = o["hit"] as? JsonObject
+    ChartTap(
+        (o["tool"] as JsonPrimitive).content,
+        (o["time"] as? JsonPrimitive)?.longOrNull,
+        (o["price"] as? JsonPrimitive)?.doubleOrNull,
+        (hit?.get("kind") as? JsonPrimitive)?.contentOrNull,
+        (hit?.get("id") as? JsonPrimitive)?.longOrNull,
+        (hit?.get("text") as? JsonPrimitive)?.contentOrNull,
+    )
+}.getOrNull()
 
 @Composable
 fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsModel, onSettings: () -> Unit) {
@@ -66,9 +118,36 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
     val stocks by model.stocksStatus.collectAsState()
     var clock by remember { mutableStateOf(Nyse.countdown()) }
     var chartError by remember { mutableStateOf<String?>(null) }
+    var pickSymbols by remember { mutableStateOf(false) }
+    var editIndicators by remember { mutableStateOf(false) }
+    var pendingTap by remember { mutableStateOf<ChartTap?>(null) }
+    var sort by rememberSaveable { mutableStateOf("value") }
     LaunchedEffect(Unit) { while (true) { clock = Nyse.countdown(); delay(30_000) } }
     val snap = st.snapshot
     val k = live.kpis
+
+    if (pickSymbols && snap != null) {
+        SymbolPicker(snap.positions.map { it.symbol }.distinct(), st.custom, onDone = { set -> pickSymbols = false; if (set.isNotEmpty()) model.setCustom(set) }, onDismiss = { pickSymbols = false })
+    }
+    if (editIndicators) IndicatorsDialog(st.indicators, onAdd = model::addIndicator, onRemove = model::removeIndicator, onDismiss = { editIndicators = false })
+    pendingTap?.let { tap ->
+        when (tap.tool) {
+            "marker", "level" -> NoteDialog(
+                title = if (tap.tool == "marker") "Nuovo marker" else "Livello a " + Fmt.money(tap.price, "USD", 2),
+                maxLen = if (tap.tool == "marker") 40 else 30,
+                onSave = { text -> if (tap.tool == "marker") tap.time?.let { model.addMarker(it, text) } else tap.price?.let { model.addLevel(it, text) }; pendingTap = null },
+                onDismiss = { pendingTap = null },
+            )
+            "erase" -> AlertDialog(
+                onDismissRequest = { pendingTap = null },
+                title = { Text(if (tap.hitKind == "marker") "Eliminare il marker?" else "Eliminare il livello?") },
+                text = { Text(tap.hitText?.takeIf { it.isNotBlank() } ?: "Senza nota") },
+                confirmButton = { TextButton(onClick = { tap.hitKind?.let { kind -> tap.hitId?.let { model.removeDrawing(kind, it) } }; pendingTap = null }) { Text("Elimina") } },
+                dismissButton = { TextButton(onClick = { pendingTap = null }) { Text("Annulla") } },
+            )
+            else -> pendingTap = null
+        }
+    }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -107,18 +186,24 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
         }
         item {
             Segmented(
-                listOf(Scope.ALL to "Tutto", Scope.BROKER to st.brokerName, Scope.CRYPTO to "Crypto"),
+                listOf(Scope.ALL to "Tutto", Scope.BROKER to st.brokerName, Scope.CRYPTO to "Crypto", Scope.CUSTOM to "Simboli"),
                 st.scope,
-                model::setScope,
+                { s -> if (s == Scope.CUSTOM && (st.custom.isEmpty() || st.scope == Scope.CUSTOM)) pickSymbols = true else model.setScope(s) },
                 Modifier.fillMaxWidth(),
             )
+            if (st.scope == Scope.CUSTOM) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Muted("Simboli: " + st.custom.sorted().joinToString(", "), Modifier.weight(1f), maxLines = 2)
+                    TextButton(onClick = { pickSymbols = true }) { Text("Cambia") }
+                }
+            }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(Fmt.money(k?.value, "USD"), style = MaterialTheme.typography.displayMedium)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChangePill(Fmt.signedMoney(k?.day) + " · " + Fmt.pct(k?.dayPct), k?.day)
-                    Muted("oggi")
+                    EsText(k?.day, live)
                 }
                 val liq = acc.wallet?.let { liquidityUsd(it) }
                 if (liq != null && k != null) {
@@ -133,24 +218,64 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                     ChipRow(Interval.entries.map { it.key to it.label }, st.interval.key, { key -> Interval.entries.first { it.key == key }.let(model::setInterval) })
                     ChipRow(st.interval.allRanges.map { it to RANGE_LABEL.getValue(it) }, st.range, model::setRange)
                 }
-                Box(Modifier.fillMaxWidth().height(if ((st.chartPayload?.contains("\"rsi\"") == true) || (st.chartPayload?.contains("\"macd\"") == true)) 380.dp else 300.dp)) {
-                    ChartView(st.chartPayload, st.chartVersion, live.lastBar, onError = { chartError = it }, modifier = Modifier.fillMaxSize())
+                val panes = st.indicators.count { (it["type"] as? JsonPrimitive)?.content in setOf("rsi", "macd") }.coerceAtMost(2)
+                Box(Modifier.fillMaxWidth().height((300 + panes * 90).dp)) {
+                    ChartView(
+                        st.chartPayload, st.chartVersion, live.lastBar, st.tool,
+                        onError = { chartError = it },
+                        onTap = { json -> parseTap(json)?.let { t -> if (t.tool != "erase" || t.hitKind != null) pendingTap = t } },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                     if (st.chartLoading) CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp), strokeWidth = 2.dp)
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     ChipRow(listOf("candle" to "Candele", "line" to "Linea"), if (st.candles) "candle" else "line", { model.setCandles(it == "candle") })
-                    Box(Modifier.weight(1f))
-                    Muted("Storico reale")
+                    ChipRow(listOf("0" to "$", "2" to "%", "1" to "Log"), st.scaleMode.toString(), { model.setScale(it.toInt()) })
+                    ChipRow(listOf("f" to "Versamenti"), if (st.showFlows) "f" else "", { model.setShowFlows(!st.showFlows) })
+                }
+                // Drawing tools: shared with the PWA through the Worker.
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ChipRow(listOf("ruler" to "Righello", "marker" to "Marker", "level" to "Livello", "erase" to "Cancella"), st.tool ?: "", { model.setTool(it) })
+                    ChipRow(listOf("ind" to "ƒx Indicatori (${st.indicators.size})"), "", { editIndicators = true })
+                }
+                st.tool?.let { t ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Muted(
+                            when (t) {
+                                "ruler" -> "Tocca l'inizio e poi la fine sul grafico."
+                                "marker" -> "Tocca una candela per metterci un marker con nota."
+                                "level" -> "Tocca il prezzo dove tracciare un livello orizzontale."
+                                else -> "Tocca un marker o un livello per eliminarlo."
+                            },
+                            Modifier.weight(1f),
+                        )
+                        if (t == "erase") TextButton(onClick = { model.clearDrawings(); model.setTool(null) }) { Text("Svuota vista") }
+                        TextButton(onClick = { model.setTool(null) }) { Text("Fine") }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Muted("Storico reale", Modifier.weight(1f))
                     AppSwitch(checked = st.realValue, onCheckedChange = model::setReal, enabled = !st.interval.intraday)
                 }
                 st.chartNote?.let { Muted(it) }
+                st.editNote?.let { n -> Row(verticalAlignment = Alignment.CenterVertically) { Muted(n, Modifier.weight(1f)); TextButton(onClick = model::clearEditNote) { Text("OK") } } }
                 chartError?.let { Text("Errore del grafico: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-                Muted("Indicatori, marker e livelli si modificano nella PWA e compaiono qui.")
             }
         }
-        item { Kpis(live) }
-        item { Eyebrow("Posizioni", Modifier.padding(top = 4.dp)) }
-        items(live.rows) { r ->
+        item { Kpis(live, st.scope) }
+        live.pnl?.let { p -> item { PnlBreakdown(p) } }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Eyebrow("Posizioni", Modifier.weight(1f).padding(top = 4.dp))
+                ChipRow(listOf("value" to "Valore", "day" to "Oggi", "pnl" to "P&L"), sort, { sort = it })
+            }
+        }
+        val rows = when (sort) {
+            "day" -> live.rows.sortedByDescending { it.dayPct ?: Double.NEGATIVE_INFINITY }
+            "pnl" -> live.rows.sortedByDescending { it.pnl }
+            else -> live.rows
+        }
+        items(rows) { r ->
             Column {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -160,15 +285,17 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                             if (r.p.isMarket) "${Fmt.qty(r.p.qty)} × ${Fmt.price(r.price)} · ${r.p.name}" else r.p.name,
                             maxLines = 1,
                         )
+                        if (r.p.cost != 0.0) Text("P&L " + Fmt.signedMoney(r.pnl) + " (" + Fmt.pct(r.pnl / r.p.cost, 1) + ")", style = MaterialTheme.typography.bodySmall, color = signColor(r.pnl))
                     }
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(Fmt.money(r.value, "USD"), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
                         if (r.p.isMarket) Text(Fmt.pct(r.dayPct), style = MaterialTheme.typography.bodySmall, color = signColor(r.dayPct))
-                        else Muted(Fmt.pct(r.weight, 1, signed = false) + " del totale")
+                        Muted(Fmt.pct(r.weight, 1, signed = false) + " del totale")
                     }
                 }
             }
         }
+        if (live.closed.isNotEmpty()) item { ClosedPositions(live) }
         item {
             Muted("Snapshot del ${snap.asof} · prezzi: crypto ${status(crypto)}, azioni ${status(stocks)}", Modifier.padding(top = 8.dp))
             st.error?.let { ErrorLine(it) { model.refresh() } }
@@ -183,41 +310,174 @@ private fun status(s: FeedStatus) = when (s) {
     FeedStatus.OFF -> "dallo snapshot"
 }
 
+/** Today's loss as a share of the one-day 95% expected shortfall (as the PWA's "Perdita / ES 95%"). */
 @Composable
-private fun Kpis(live: LiveView) {
+private fun EsText(day: Double?, live: LiveView) {
+    val es = live.es
+    val m = PortfolioThemeExtras.market
+    when {
+        es == null || es.es <= 0 -> Muted(if (live.esLoading) "ES in calcolo…" else "oggi")
+        day != null && day < 0 -> {
+            val loss = -day
+            val ratio = loss / es.es
+            val color = if (ratio >= 1) m.down else if (loss >= es.var95) m.warn else MaterialTheme.colorScheme.onSurfaceVariant
+            Text("${(ratio * 100).toInt()}% dell'ES ${Fmt.money(-es.es)}", style = MaterialTheme.typography.bodySmall, color = color)
+        }
+        else -> Muted("ES 95% " + Fmt.money(-es.es))
+    }
+}
+
+@Composable
+private fun Kpis(live: LiveView, scope: Scope) {
     val pnl = live.pnl
     val irr = live.irr
     val twr = live.twr
     val bench = live.bench
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatTile(
-                "P&L totale",
-                Fmt.signedMoney(pnl?.total),
-                Modifier.weight(1f),
-                sub = pnl?.base?.let { Fmt.pct(pnl.total / it, 1) },
-                valueColor = signColor(pnl?.total),
-            )
+            StatTile("P&L totale", Fmt.signedMoney(pnl?.total), Modifier.weight(1f), sub = pnl?.base?.let { Fmt.pct(pnl.total / it, 1) }, valueColor = signColor(pnl?.total))
             StatTile(
                 "XIRR annuo",
                 irr?.rate?.let { Fmt.pct(it, 1) } ?: live.briefMwr?.let { Fmt.pct(it, 1) } ?: "—",
                 Modifier.weight(1f),
-                sub = live.briefMwr?.let { "brief " + Fmt.pct(it, 1) },
+                sub = if (scope == Scope.CUSTOM) "non calcolabile per simboli" else live.briefMwr?.let { "brief " + Fmt.pct(it, 1) },
             )
             StatTile(
                 "TWR vs bench.",
-                bench?.let { (if (it.diff >= 0) "+" else Fmt.MINUS) + Fmt.number(kotlin.math.abs(it.diff * 100), 1) + " pt" } ?: twr?.let { Fmt.pct(it.annual ?: it.total, 1) } ?: "—",
+                bench?.let { (if (it.diff >= 0) "+" else Fmt.MINUS) + Fmt.number(abs(it.diff * 100), 1) + " pt" } ?: twr?.let { Fmt.pct(it.annual ?: it.total, 1) } ?: "—",
                 Modifier.weight(1f),
                 sub = twr?.let { "TWR " + Fmt.pct(it.annual ?: it.total, 1) + (bench?.annual?.let { b -> " · " + Fmt.pct(b, 1) } ?: "") },
                 valueColor = signColor(bench?.diff),
             )
         }
-        if (pnl != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (part in pnl.parts.take(3)) {
-                    StatTile(part.label, Fmt.signedMoney(part.value), Modifier.weight(1f), valueColor = signColor(part.value))
-                }
-            }
+        live.es?.let { es ->
+            Muted("ES 95% a 1 giorno ${Fmt.money(-es.es)} · VaR ${Fmt.money(-es.var95)} su ${es.n} ${if (es.cryptoOnly) "giorni" else "giorni di borsa"}" +
+                if (es.missing.isNotEmpty()) " · senza storico: " + es.missing.joinToString(", ") else "")
         }
     }
+}
+
+/** Where the P&L comes from: open, closed, dividends, interest, fees (tracker.js pnlParts). */
+@Composable
+private fun PnlBreakdown(p: io.github.brunohp89.portfolio.core.Metrics.PnlParts) {
+    val m = PortfolioThemeExtras.market
+    val colors = listOf(MaterialTheme.colorScheme.primary, m.up, MaterialTheme.colorScheme.onSurfaceVariant, m.warn, m.down)
+    val known = p.parts.filter { it.value != null && it.value.isFinite() }
+    val gross = known.sumOf { abs(it.value!!) }.takeIf { it > 0 } ?: 1.0
+    SurfaceCard(Modifier.fillMaxWidth()) {
+        Eyebrow("Da dove viene il P&L")
+        Row(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            p.parts.forEachIndexed { i, part ->
+                val v = part.value
+                if (v != null && v.isFinite() && v != 0.0) Box(Modifier.weight((abs(v) / gross).toFloat().coerceAtLeast(0.005f)).height(10.dp).background(colors[i].copy(alpha = if (v < 0) 0.55f else 1f)))
+            }
+        }
+        p.parts.forEachIndexed { i, part ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(9.dp).clip(RoundedCornerShape(2.dp)).background(colors[i]))
+                Text(part.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                val ok = part.value != null && part.value.isFinite()
+                Text(if (ok) Fmt.signedMoney(part.value) else if (part.key == "fees") "non attribuibili" else "—", style = MaterialTheme.typography.bodySmall, color = if (ok) signColor(part.value) else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Muted("Totale " + Fmt.signedMoney(p.total) + (p.base?.let { " (" + Fmt.pct(p.total / it, 1) + ")" } ?: "") + if (p.complete) "" else " · senza commissioni")
+    }
+}
+
+@Composable
+private fun ClosedPositions(live: LiveView) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val total = live.pnl?.parts?.firstOrNull { it.key == "closed" }?.value
+    SurfaceCard(Modifier.fillMaxWidth(), onClick = { open = !open }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Posizioni chiuse · ${live.closed.size}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text(Fmt.signedMoney(total), style = MaterialTheme.typography.bodyMedium, color = signColor(total))
+        }
+        if (open) {
+            for (c in live.closed) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Text(c.symbol, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                    Muted(Fmt.money(c.proceeds) + " / " + Fmt.money(c.cost))
+                    Text("  " + Fmt.signedMoney(c.pnl), style = MaterialTheme.typography.bodySmall, color = signColor(c.pnl))
+                }
+            }
+            Muted("Incassato / costo · P&L realizzato." + if (live.closed.any { it.held }) " Alcuni titoli sono ancora in portafoglio: i loro proventi sono nelle posizioni." else "")
+        }
+    }
+}
+
+@Composable
+private fun SymbolPicker(symbols: List<String>, selected: Set<String>, onDone: (Set<String>) -> Unit, onDismiss: () -> Unit) {
+    var sel by remember { mutableStateOf(selected) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Simboli della vista") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                for (s in symbols.sorted()) {
+                    Row(Modifier.fillMaxWidth().clickable { sel = if (s in sel) sel - s else sel + s }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = s in sel, onCheckedChange = { sel = if (it) sel + s else sel - s })
+                        Text(s)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onDone(sel) }, enabled = sel.isNotEmpty()) { Text("Mostra") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } },
+    )
+}
+
+@Composable
+private fun NoteDialog(title: String, maxLen: Int, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { OutlinedTextField(text, { text = it.take(maxLen) }, label = { Text("Nota (facoltativa)") }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+        confirmButton = { TextButton(onClick = { onSave(text.trim()) }) { Text("Salva") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } },
+    )
+}
+
+/** Indicators of the chart, shared with the PWA: list, remove, add with parameters. */
+@Composable
+private fun IndicatorsDialog(list: List<JsonObject>, onAdd: (String, Map<String, Double>) -> Unit, onRemove: (String) -> Unit, onDismiss: () -> Unit) {
+    var type by remember { mutableStateOf("sma") }
+    val params = IND_TYPES.getValue(type).second
+    var values by remember(type) { mutableStateOf(params.associate { it.key to Fmt.number(it.def, if (it.def % 1.0 == 0.0) 0 else 1) }) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Indicatori") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (list.isEmpty()) Muted("Nessun indicatore.")
+                for (o in list) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(indName(o), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { (o["id"] as? JsonPrimitive)?.content?.let(onRemove) }) { Text("Togli") }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("Aggiungi", style = MaterialTheme.typography.labelMedium)
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    ChipRow(IND_TYPES.keys.map { it to it.uppercase() }, type, { type = it; error = null })
+                }
+                Muted(IND_TYPES.getValue(type).first)
+                for (p in params) {
+                    OutlinedTextField(values[p.key] ?: "", { v -> values = values + (p.key to v) }, label = { Text("${p.label} (${Fmt.number(p.min, if (p.min % 1.0 == 0.0) 0 else 1)}–${Fmt.number(p.max, 0)})") },
+                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+                }
+                error?.let { ErrorLine(it) }
+                OutlinedButton(onClick = {
+                    val parsed = params.associate { p -> p.key to values[p.key]?.replace(',', '.')?.toDoubleOrNull() }
+                    val bad = params.firstOrNull { p -> parsed[p.key]?.let { it < p.min || it > p.max } ?: true }
+                    if (bad != null) { error = "${bad.label}: tra ${Fmt.number(bad.min, 1)} e ${Fmt.number(bad.max, 0)}"; return@OutlinedButton }
+                    onAdd(type, parsed.mapValues { it.value!! })
+                }, enabled = list.size < 8) { Text("Aggiungi ${type.uppercase()}") }
+                Muted("Al massimo 8 indicatori e 2 pannelli (RSI, MACD). Valgono per ogni vista e per la PWA.")
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fine") } },
+    )
 }

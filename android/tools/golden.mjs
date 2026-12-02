@@ -79,6 +79,41 @@ for (const scope of ['all', 'broker', 'crypto']) {
   const s2 = { q: 0.5, bars: [[3600, 100, 101, 99, 100.5], [10800, 100.5, 104, 100, 103], [18000, 103, 103, 98, 99]].map(([t, o, h, l, c]) => ({ t, o, h, l, c })) };
   results.aggregate = vm.runInContext(`aggregate(${JSON.stringify([s1, s2])}, 500, 0, 14400)`, ctx);
 }
+// Expected shortfall (esReturns, esStats): deterministic closes, stocks on weekdays, BTC every day.
+{
+  const closes = new Map();
+  const day0 = Date.UTC(2025, 8, 1);
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 - 0.5; };
+  for (const [sym, base, vol, weekdays] of [['AAA', 100, 0.012, true], ['BBB', 250, 0.02, true], ['FNDX', 15, 0.008, true], ['BTC', 90000, 0.035, false]]) {
+    const m = new Map(); let px = base;
+    for (let i = 0; i < 460; i++) {
+      const d = new Date(day0 + i * 86400000);
+      if (weekdays && (d.getUTCDay() === 0 || d.getUTCDay() === 6)) continue;
+      px *= 1 + vol * rnd() * 2;
+      m.set(d.toISOString().slice(0, 10), Math.round(px * 100) / 100);
+    }
+    closes.set(sym, m);
+  }
+  results.esCloses = Object.fromEntries([...closes].map(([k, m]) => [k, Object.fromEntries(m)]));
+  for (const scope of ['all', 'crypto']) {
+    const state = { snap, scope, custom: new Set() };
+    const ctx = {
+      state, Math, Number, String, Object, Array, Set, Map, isFinite, Infinity, NaN,
+      risk: { closes, cutNy: '2026-12-01', cutUtc: '2026-12-01' },
+      esCache: { key: null, closes: null, snap: null, base: null },
+      ES_LOOKBACK: 250, ES_ALPHA: 0.05, ES_MIN_DAYS: 60,
+      isMarketPos: (p) => p.kind !== 'static',
+      priceOf: (p) => prices[p.symbol] ?? p.price,
+      prevOf: (p) => dayRefs[p.symbol] ?? p.prev,
+      scopePositions: () => scope === 'crypto' ? snap.positions.filter((p) => p.kind === 'crypto') : snap.positions,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(['quantileSorted', 'esReturns', 'esStats'].map(fn).join('\n'), ctx);
+    const st = vm.runInContext('esStats()', ctx);
+    results['es_' + scope] = st ? { es: st.es, var: st.var, n: st.n, from: st.from, to: st.to, base: st.base } : null;
+  }
+}
 results.now = NOW;
 results.prices = prices;
 results.dayRefs = dayRefs;

@@ -32,7 +32,7 @@ import kotlin.math.abs
  * view created late or re-created (scrolling, rotation) still shows the chart.
  */
 @SuppressLint("ViewConstructor", "SetJavaScriptEnabled")
-private class ChartWebView(context: Context, private val onError: (String) -> Unit) : WebView(context) {
+private class ChartWebView(context: Context, private val onError: (String) -> Unit, var onTap: (String) -> Unit) : WebView(context) {
     private var downX = 0f
     private var downY = 0f
     private var ready = false
@@ -41,6 +41,7 @@ private class ChartWebView(context: Context, private val onError: (String) -> Un
     private var payloadVersion = -1
     private var appliedVersion = -2
     private var lastBar: Bar? = null
+    private var tool: String? = null
 
     init {
         val loader = WebViewAssetLoader.Builder().addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context)).build()
@@ -69,6 +70,12 @@ private class ChartWebView(context: Context, private val onError: (String) -> Un
                 return true
             }
         }
+        // Taps of the drawing tools come back through this channel, accepted only from the chart page's origin.
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            androidx.webkit.WebViewCompat.addWebMessageListener(this, "AppBridge", setOf("https://appassets.androidplatform.net")) { _, message, _, isMainFrame, _ ->
+                if (isMainFrame) message.data?.let { onTap(it) }
+            }
+        }
         loadUrl("https://appassets.androidplatform.net/assets/chart/index.html")
     }
 
@@ -85,7 +92,10 @@ private class ChartWebView(context: Context, private val onError: (String) -> Un
         return super.onTouchEvent(event)
     }
 
-    fun set(theme: String, payload: String?, version: Int, bar: Bar?) {
+    fun set(theme: String, payload: String?, version: Int, bar: Bar?, tool: String?) {
+        val toolChanged = tool != this.tool
+        this.tool = tool
+        if (ready && toolChanged) evaluateJavascript("setTool(" + (if (tool == null) "null" else "'$tool'") + ")", null)
         val themeChanged = theme != this.theme
         this.theme = theme
         if (payload != null) { this.payload = payload; payloadVersion = version }
@@ -104,13 +114,14 @@ private class ChartWebView(context: Context, private val onError: (String) -> Un
         theme?.let { evaluateJavascript("applyTheme($it)", null) }
         payload?.let { evaluateJavascript("render($it)", null); appliedVersion = payloadVersion }
         lastBar?.let { evaluateJavascript("updateLast({\"time\":${it.t},\"close\":${it.c}})", null) }
+        tool?.let { evaluateJavascript("setTool('$it')", null) }
     }
 }
 
 private fun css(c: androidx.compose.ui.graphics.Color): String = "#%06X".format(c.toArgb() and 0xFFFFFF)
 
 @Composable
-fun ChartView(payload: String?, version: Int, lastBar: Bar?, onError: (String) -> Unit, modifier: Modifier = Modifier) {
+fun ChartView(payload: String?, version: Int, lastBar: Bar?, tool: String?, onError: (String) -> Unit, onTap: (String) -> Unit, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val market = PortfolioThemeExtras.market
     val theme = remember(scheme, market) {
@@ -119,7 +130,7 @@ fun ChartView(payload: String?, version: Int, lastBar: Bar?, onError: (String) -
     }
     AndroidView(
         modifier = modifier,
-        factory = { ctx -> ChartWebView(ctx, onError) },
-        update = { v -> v.set(theme, payload, version, lastBar) },
+        factory = { ctx -> ChartWebView(ctx, onError, onTap) },
+        update = { v -> v.onTap = onTap; v.set(theme, payload, version, lastBar, tool) },
     )
 }

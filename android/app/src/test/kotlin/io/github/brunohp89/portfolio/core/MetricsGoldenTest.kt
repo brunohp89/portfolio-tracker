@@ -117,6 +117,22 @@ class MetricsGoldenTest {
         }
     }
 
+    private fun checkEs(scope: Scope, key: String) {
+        val closes = expected["esCloses"]!!.jsonObject.mapValues { (_, v) -> v.jsonObject.mapValues { it.value.jsonPrimitive.double } }
+        val positions = metrics(scope).positions.filter { it.isMarket && closes.containsKey(it.symbol) && it.qty != 0.0 }
+        val es = Risk.es(positions.map { it to closes.getValue(it.symbol) }, { p -> p.qty * (dayRefs[p.symbol] ?: p.prev ?: prices[p.symbol] ?: p.price) }, emptyList(), now / 1000)
+        val e = expected[key]!!.jsonObject
+        near("$key es", e["es"], es!!.es)
+        near("$key var", e["var"], es.var95)
+        near("$key base", e["base"], es.base)
+        assertEquals(e["n"]!!.jsonPrimitive.long.toInt(), es.n)
+        assertEquals(e["from"]!!.jsonPrimitive.contentOrNull, es.from)
+        assertEquals(e["to"]!!.jsonPrimitive.contentOrNull, es.to)
+    }
+
+    @Test fun esAll() = checkEs(Scope.ALL, "es_all")
+    @Test fun esCrypto() = checkEs(Scope.CRYPTO, "es_crypto")
+
     @Test
     fun xirrOfASimpleDoubling() {
         val day = 86_400_000.0

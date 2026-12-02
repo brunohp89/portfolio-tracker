@@ -10,7 +10,7 @@ import kotlin.math.min
 import kotlin.math.pow
 
 /** Views of the tracker. The broker view filters by the broker's display name (private label). */
-enum class Scope(val label: String) { ALL("Tutto"), BROKER("Broker"), CRYPTO("Crypto") }
+enum class Scope(val label: String) { ALL("Tutto"), BROKER("Broker"), CRYPTO("Crypto"), CUSTOM("Simboli") }
 
 /** Prices the calculations read: live price, and the day's reference price (null = snapshot's previous close). */
 fun interface PriceSource {
@@ -36,11 +36,14 @@ class Metrics(
     val brokerKey: String,
     val prices: PriceSource,
     val includeStatic: Boolean = true,
+    /** Symbols of the "Simboli" view. */
+    val custom: Set<String> = emptySet(),
 ) {
     val positions: List<Position> = when (scope) {
         Scope.ALL -> snap.positions
         Scope.BROKER -> snap.positions.filter { it.account == brokerName }
         Scope.CRYPTO -> snap.positions.filter { it.kind == "crypto" }
+        Scope.CUSTOM -> snap.positions.filter { it.symbol in custom }
     }
 
     private val staticIncluded get() = includeStatic && scope != Scope.CRYPTO
@@ -70,8 +73,14 @@ class Metrics(
 
     private fun scopeClosed(): List<ClosedLine> {
         val closed = snap.closed.orEmpty()
-        return if (scope == Scope.CRYPTO) closed.filter { c -> snap.positions.firstOrNull { it.symbol == c.symbol }?.kind == "crypto" } else closed
+        return when (scope) {
+            Scope.CRYPTO -> closed.filter { c -> snap.positions.firstOrNull { it.symbol == c.symbol }?.kind == "crypto" }
+            Scope.CUSTOM -> closed.filter { it.symbol in custom }
+            else -> closed
+        }
     }
+
+    fun closedLines(): List<ClosedLine> = scopeClosed()
 
     fun realized(): Double? {
         if (snap.closed == null && snap.realized == null) return null
@@ -92,6 +101,9 @@ class Metrics(
         var div: Double? = 0.0; var int: Double? = 0.0; var fees: Double? = 0.0
         if (scope == Scope.ALL || scope == Scope.BROKER) {
             div = inc?.dividends ?: Double.NaN; int = inc?.interest ?: Double.NaN; fees = inc?.fees ?: Double.NaN
+        } else if (scope == Scope.CUSTOM) {
+            // Fees are per account, not per symbol: left out of a selection (as tracker.js does).
+            div = custom.sumOf { snap.incomeBySymbol[it]?.first ?: 0.0 }; int = custom.sumOf { snap.incomeBySymbol[it]?.second ?: 0.0 }; fees = null
         }
         val closed = realized() ?: Double.NaN
         val parts = listOf(
@@ -116,6 +128,7 @@ class Metrics(
 
     /** External flows of the view, money in > 0 (tracker.js scopeFlows). */
     fun scopeFlows(): List<Flow>? {
+        if (scope == Scope.CUSTOM) return null // flows are per account, not per symbol
         val f = snap.flows
         if (f != null) {
             val am = f[brokerKey].orEmpty().map { Flow(it.first, it.second) }
@@ -152,13 +165,19 @@ class Metrics(
     }
 
     /** MWR of the view computed by the brief (snapshot.mwr), for comparison. */
-    fun briefMwr(): Double? = snap.mwr[when (scope) { Scope.ALL -> "total"; Scope.BROKER -> brokerKey; Scope.CRYPTO -> "crypto" }]
+    fun briefMwr(): Double? = when (scope) {
+        Scope.ALL -> snap.mwr["total"]
+        Scope.BROKER -> snap.mwr[brokerKey]
+        Scope.CRYPTO -> snap.mwr["crypto"]
+        Scope.CUSTOM -> null
+    }
 
     // ---------- time-weighted return ----------
 
     class TwrBase(val dates: List<String>, val idx: List<Double?>, val start: Int, val last: Int, val lastValue: Double, val level: Double, val pending: Double)
 
     private fun scopeHistoryValues(h: History): List<Double?>? {
+        if (scope == Scope.CUSTOM) return null
         val value = h["value"] ?: return null
         if (scope == Scope.ALL) return value
         val bk = h[brokerKey] ?: return null
@@ -174,6 +193,7 @@ class Metrics(
     val twrBase: TwrBase? by lazy { buildTwrBase() }
 
     private fun buildTwrBase(): TwrBase? {
+        if (scope == Scope.CUSTOM) return null
         val h = snap.history ?: return null
         if (h.dates.isEmpty()) return null
         val vals = scopeHistoryValues(h) ?: return null
@@ -250,7 +270,7 @@ class Metrics(
         val h = snap.history ?: return null
         val series = h["bench"] ?: return null
         if (series.size != h.dates.size) return null
-        if (scope == Scope.CRYPTO) return null
+        if (scope == Scope.CRYPTO || scope == Scope.CUSTOM) return null
         val b = twrBase ?: return null
         var factor = 0.0; var isLive = true
         for ((sym, w) in bm.weights) {

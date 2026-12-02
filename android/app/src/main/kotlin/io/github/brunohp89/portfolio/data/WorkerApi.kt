@@ -90,6 +90,14 @@ class WorkerApi(baseUrl: String, private val token: String) {
 
     // ---------- edits (shared with the PWA through the Worker) ----------
 
+    /** Saves the whole indicator list (shared with the PWA); answers the stored list. */
+    suspend fun saveIndicators(list: kotlinx.serialization.json.JsonArray): String =
+        post("/indicators", buildJsonObject { put("indicators", list) }.toString())
+
+    /** One drawing change (add, remove, clear), the same operations the PWA sends; answers every drawing. */
+    suspend fun drawingOp(op: JsonObject): String = post("/drawings", op.toString())
+
+
     /** Creates or updates a manual account; answers the whole list. */
     suspend fun manualUpsert(a: ManualAccount): List<ManualAccount> = AppJson.decodeFromString<ManualListResponse>(
         post("/accounts/manual", buildJsonObject {

@@ -73,6 +73,15 @@ data class TrackerState(
     val chartPayload: String? = null,
     val chartVersion: Int = 0,
     val brokerName: String = "Broker",
+    /** Symbols of the "Simboli" view. */
+    val custom: Set<String> = emptySet(),
+    /** Price scale: 0 normal, 1 logarithmic, 2 percentage. */
+    val scaleMode: Int = 0,
+    val showFlows: Boolean = true,
+    /** Drawing tool in use: null, "ruler", "marker", "level", "erase". */
+    val tool: String? = null,
+    val indicators: List<JsonObject> = emptyList(),
+    val editNote: String? = null,
 )
 
 /** KPIs and rows recomputed at every price tick. */
@@ -86,6 +95,9 @@ data class LiveView(
     val rows: List<PositionRow> = emptyList(),
     /** Last chart bar at live prices, chart time. */
     val lastBar: Bar? = null,
+    val es: io.github.brunohp89.portfolio.core.Risk.Es? = null,
+    val esLoading: Boolean = false,
+    val closed: List<io.github.brunohp89.portfolio.core.ClosedLine> = emptyList(),
 )
 
 class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi, private val app: PortfolioApplication) {
@@ -114,6 +126,9 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                 interval = Interval.entries.firstOrNull { i -> i.key == store.getString("tracker.interval") } ?: Interval.D1,
                 candles = store.getString("tracker.candles") != "false",
                 realValue = store.getString("tracker.real") == "true",
+                custom = store.getString("tracker.custom")?.split(',')?.filter { s -> s.isNotBlank() }?.toSet().orEmpty(),
+                scaleMode = store.getString("tracker.scale")?.toIntOrNull() ?: 0,
+                showFlows = store.getString("tracker.flows") != "false",
             )
         }
         val iv = _state.value.interval
@@ -121,7 +136,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         _state.update { it.copy(range = if (savedRange != null && savedRange in iv.allRanges) savedRange else iv.defaultRange) }
         app.cache.get("labels")?.let { t -> runCatching { AppJson.decodeFromString<Labels>(t) }.getOrNull()?.let { l -> _state.update { it.copy(labels = l) } } }
         app.cache.get("snapshot")?.let { t -> runCatching { SnapshotParser.parse(t) }.getOrNull()?.let { applySnapshot(it, fromCache = true) } }
-        app.cache.get("indicators")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["indicators"] }.getOrNull()?.let { indicators = it } }
+        app.cache.get("indicators")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["indicators"] }.getOrNull()?.let { setIndicatorsLocal(it) } }
         app.cache.get("drawings")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["drawings"] }.getOrNull()?.let { drawings = it } }
         refresh()
     }
@@ -139,7 +154,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                     _state.update { it.copy(labels = labels, brokerName = labels.broker ?: "Broker") }
                 }
                 runCatching { api.indicators() }.getOrNull()?.let { t ->
-                    app.cache.put("indicators", t); indicators = AppJson.parseToJsonElement(t).jsonObject["indicators"] ?: indicators
+                    app.cache.put("indicators", t); AppJson.parseToJsonElement(t).jsonObject["indicators"]?.let { setIndicatorsLocal(it) }
                 }
                 runCatching { api.drawings() }.getOrNull()?.let { t ->
                     app.cache.put("drawings", t); drawings = AppJson.parseToJsonElement(t).jsonObject["drawings"]
@@ -170,6 +185,29 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         feed = PriceFeed(scope, market)
         if (running || !fromCache) startFeed()
         rebuild()
+        loadRisk()
+    }
+
+    // ---------- expected shortfall (daily closes over 420 days) ----------
+
+    private var riskCloses: Map<String, Map<String, Double>> = emptyMap()
+    private var riskJob: Job? = null
+
+    private fun loadRisk() {
+        val snap = _state.value.snapshot ?: return
+        riskJob?.cancel()
+        riskJob = scope.launch {
+            _live.update { it.copy(esLoading = true) }
+            val now = Instant.now().epochSecond
+            val got = snap.positions.filter { it.isMarket }.map { p ->
+                async { p.symbol to runCatching { market.bars(p, "1d", now - io.github.brunohp89.portfolio.core.Risk.FETCH_DAYS * 86_400, now) }.getOrNull() }
+            }.awaitAll()
+            riskCloses = got.mapNotNull { (sym, bars) ->
+                bars?.takeIf { it.isNotEmpty() }?.let { b -> sym to b.filter { it.c > 0 && it.c.isFinite() }.associate { io.github.brunohp89.portfolio.core.Risk.utcDate(it.t) to it.c } }
+            }.toMap()
+            _live.update { it.copy(esLoading = false) }
+            recompute()
+        }
     }
 
     private fun startFeed() {
@@ -208,7 +246,102 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
 
     // ---------- view controls ----------
 
-    fun setScope(s: Scope) { store.putString("tracker.scope", s.name); _state.update { it.copy(scope = s) }; rebuild() }
+    fun setScope(s: Scope) { store.putString("tracker.scope", s.name); _state.update { it.copy(scope = s, tool = null) }; rebuild() }
+
+    fun setCustom(symbols: Set<String>) {
+        store.putString("tracker.custom", symbols.sorted().joinToString(","))
+        _state.update { it.copy(custom = symbols, scope = Scope.CUSTOM, tool = null) }
+        store.putString("tracker.scope", Scope.CUSTOM.name)
+        rebuild()
+    }
+
+    fun setScale(mode: Int) { store.putString("tracker.scale", mode.toString()); _state.update { it.copy(scaleMode = mode) }; rebuildPayloadOnly(keepZoom = true) }
+
+    fun setShowFlows(on: Boolean) { store.putString("tracker.flows", on.toString()); _state.update { it.copy(showFlows = on) }; rebuildPayloadOnly(keepZoom = true) }
+
+    fun setTool(tool: String?) { _state.update { it.copy(tool = if (it.tool == tool) null else tool) } }
+
+    fun clearEditNote() { _state.update { it.copy(editNote = null) } }
+
+    // ---------- indicators (shared with the PWA) ----------
+
+    private fun setIndicatorsLocal(e: JsonElement) {
+        indicators = e
+        _state.update { it.copy(indicators = (e as? JsonArray)?.mapNotNull { x -> x as? JsonObject }.orEmpty()) }
+    }
+
+    private fun saveIndicators(list: List<JsonObject>) {
+        val before = indicators
+        setIndicatorsLocal(JsonArray(list))
+        rebuildPayloadOnly(keepZoom = true)
+        scope.launch {
+            try {
+                val t = api.saveIndicators(JsonArray(list))
+                app.cache.put("indicators", t)
+                AppJson.parseToJsonElement(t).jsonObject["indicators"]?.let { setIndicatorsLocal(it) }
+            } catch (e: Exception) {
+                setIndicatorsLocal(before)
+                rebuildPayloadOnly(keepZoom = true)
+                _state.update { it.copy(editNote = "Indicatori non salvati: " + e.userMessage()) }
+            }
+        }
+    }
+
+    /** Adds an indicator: type sma|ema|bb|rsi|macd with its parameters (the Worker checks the ranges). */
+    fun addIndicator(type: String, params: Map<String, Double>) {
+        val colors = listOf("#f0b429", "#e040fb", "#00bcd4", "#ff7043", "#8bc34a", "#90a4ae", "#ffd54f", "#4dd0e1")
+        val list = _state.value.indicators
+        if (list.size >= 8) { _state.update { it.copy(editNote = "Al massimo 8 indicatori") }; return }
+        val used = list.mapNotNull { (it["color"] as? kotlinx.serialization.json.JsonPrimitive)?.content }.toSet()
+        val item = buildJsonObject {
+            put("id", System.currentTimeMillis())
+            put("type", type)
+            put("color", colors.firstOrNull { it !in used } ?: colors[list.size % colors.size])
+            for ((k, v) in params) put(k, v)
+        }
+        saveIndicators(list + item)
+    }
+
+    fun removeIndicator(id: String) = saveIndicators(_state.value.indicators.filter { (it["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content != id })
+
+    // ---------- drawings (shared with the PWA) ----------
+
+    private fun viewKey(s: TrackerState = _state.value): String = when (s.scope) {
+        Scope.ALL -> "all"; Scope.BROKER -> "broker"; Scope.CRYPTO -> "crypto"; Scope.CUSTOM -> "custom:" + s.custom.sorted().joinToString(",")
+    }
+
+    private fun drawingOp(op: JsonObject) {
+        scope.launch {
+            try {
+                val t = api.drawingOp(op)
+                app.cache.put("drawings", t)
+                drawings = AppJson.parseToJsonElement(t).jsonObject["drawings"]
+                rebuildPayloadOnly(keepZoom = true)
+            } catch (e: Exception) {
+                _state.update { it.copy(editNote = "Disegno non salvato: " + e.userMessage()) }
+            }
+        }
+    }
+
+    /** Real (UTC) start time of the bar drawn at chart time [chartTime], or null. */
+    private fun barTimeAt(chartTime: Long): Long? = lastBars.firstOrNull { Buckets.chartTime(it.t) == chartTime }?.t
+
+    fun addMarker(chartTime: Long, text: String) {
+        val t = barTimeAt(chartTime) ?: return
+        drawingOp(buildJsonObject {
+            put("op", "add"); put("view", viewKey()); put("kind", "marker")
+            put("item", buildJsonObject { put("id", System.currentTimeMillis()); put("t", t); put("day", !_state.value.interval.intraday); put("text", text.take(40)) })
+        })
+    }
+
+    fun addLevel(price: Double, text: String) = drawingOp(buildJsonObject {
+        put("op", "add"); put("view", viewKey()); put("kind", "level")
+        put("item", buildJsonObject { put("id", System.currentTimeMillis()); put("price", Math.round(price * 100) / 100.0); put("text", text.take(30)) })
+    })
+
+    fun removeDrawing(kind: String, id: Long) = drawingOp(buildJsonObject { put("op", "remove"); put("view", viewKey()); put("kind", kind); put("id", id) })
+
+    fun clearDrawings() = drawingOp(buildJsonObject { put("op", "clear"); put("view", viewKey()) })
 
     fun setInterval(iv: Interval) {
         store.putString("tracker.interval", iv.key)
@@ -231,7 +364,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         return Metrics(snap, s.scope, brokerName, brokerKey, object : PriceSource {
             override fun price(p: Position) = feed.priceOf(p)
             override fun dayRef(p: Position) = feed.dayRefOf(p)
-        })
+        }, custom = s.custom)
     }
 
     private fun recompute() {
@@ -253,6 +386,21 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
             bench = twr?.let { m.bench(it, feed.benchLive) },
             rows = rows,
             lastBar = liveLastBar(m),
+            es = esOf(m),
+            esLoading = _live.value.esLoading,
+            closed = m.closedLines().sortedByDescending { kotlin.math.abs(it.pnl) },
+        )
+    }
+
+    private fun esOf(m: Metrics): io.github.brunohp89.portfolio.core.Risk.Es? {
+        if (riskCloses.isEmpty()) return null
+        val all = m.positions.filter { it.isMarket }
+        val held = all.filter { riskCloses.containsKey(it.symbol) && it.qty != 0.0 }
+        return io.github.brunohp89.portfolio.core.Risk.es(
+            held.map { it to riskCloses.getValue(it.symbol) },
+            { p -> p.qty * ((feed.dayRefOf(p) ?: p.prev)?.takeIf { it != 0.0 } ?: feed.priceOf(p)) },
+            all.filter { !riskCloses.containsKey(it.symbol) }.map { it.symbol },
+            Instant.now().epochSecond,
         )
     }
 
@@ -358,13 +506,22 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         }
     }
 
-    private fun rebuildPayloadOnly() {
+    /** Index of the first bar at or after [t] (UTC s), or -1. */
+    private fun barIndexAtOrAfter(t: Long): Int {
+        var lo = 0; var hi = lastBars.size
+        while (lo < hi) { val mid = (lo + hi) ushr 1; if (lastBars[mid].t < t) lo = mid + 1 else hi = mid }
+        return if (lo < lastBars.size) lo else -1
+    }
+
+    private fun rebuildPayloadOnly(keepZoom: Boolean = false) {
         val s = _state.value
         val snap = s.snapshot ?: return
-        val viewKey = when (s.scope) { Scope.ALL -> "all"; Scope.BROKER -> "broker"; Scope.CRYPTO -> "crypto" }
+        val viewKey = viewKey(s)
         val from = rangeFrom(s, snap)?.let { Buckets.chartTime(Buckets.start(it, s.interval.sec)) }
         val payload = buildJsonObject {
             put("type", if (s.candles) "candle" else "line")
+            put("scale", s.scaleMode)
+            put("keepZoom", keepZoom)
             put("interval", s.interval.key)
             put("view", viewKey)
             if (from != null) put("from", from)
@@ -379,8 +536,11 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                     for (m in (d["markers"] as? JsonArray).orEmpty()) {
                         val o = m as? JsonObject ?: continue
                         val t = (o["t"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: continue
+                        // A marker made on a daily or weekly bar goes on the first bar of that day here.
+                        val i = barIndexAtOrAfter(Buckets.start(t, s.interval.sec)).takeIf { it >= 0 } ?: continue
                         add(buildJsonObject {
-                            put("time", Buckets.chartTime(Buckets.start(t, s.interval.sec)))
+                            put("id", o["id"] ?: kotlinx.serialization.json.JsonNull)
+                            put("time", Buckets.chartTime(lastBars[i].t))
                             put("text", (o["text"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "")
                         })
                     }
@@ -388,6 +548,16 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                 put("levels", d["levels"] ?: JsonArray(emptyList()))
             }
             put("contribDay", lastContribStart(snap).let { Buckets.chartTime(it) })
+            // Deposits and withdrawals of the view, on the bar of their day.
+            if (s.showFlows) {
+                val flows = metrics(s)?.scopeFlows().orEmpty()
+                put("flows", buildJsonArray {
+                    for (f in flows) {
+                        val i = barIndexAtOrAfter(Buckets.start(Buckets.localDay(f.date), s.interval.sec)).takeIf { it >= 0 } ?: continue
+                        add(buildJsonObject { put("time", Buckets.chartTime(lastBars[i].t)); put("amount", f.amount) })
+                    }
+                })
+            }
         }
         _state.update { it.copy(chartPayload = AppJson.encodeToString(payload), chartVersion = it.chartVersion + 1) }
     }

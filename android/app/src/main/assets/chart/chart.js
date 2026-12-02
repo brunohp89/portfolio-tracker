@@ -29,6 +29,19 @@ function ensureChart() {
     localization: { locale: 'it-IT' },
   });
   chart.subscribeCrosshairMove((param) => legend(param && param.time != null ? param.time : null));
+  // Taps are detected here rather than with chart.subscribeClick: Lightweight Charts drops a second
+  // tap that comes within 500 ms of the first at another point, which the ruler needs.
+  const el = $('chart');
+  let down = null;
+  el.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: e.timeStamp }; });
+  el.addEventListener('pointerup', (e) => {
+    const d = down; down = null;
+    if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10 || e.timeStamp - d.t > 600) return;
+    const r = el.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (x < 0 || x > chart.timeScale().width()) return;   // the price scale, not the plot
+    onClick({ point: { x, y } });
+  });
 }
 
 function applyTheme(t) {
@@ -107,7 +120,7 @@ function clearIndicators() {
   while (chart.panes().length > 1) chart.removePane(chart.panes().length - 1);
 }
 
-function drawIndicators(list) {
+function drawIndicators(list, scale) {
   clearIndicators();
   const closes = bars.map((b) => b.close);
   const over = { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null, priceFormat: usdFormat };
@@ -115,6 +128,9 @@ function drawIndicators(list) {
   for (const x of list || []) {
     if (!x || !x.type) continue;
     const color = /^#[0-9a-f]{6}$/i.test(x.color) ? x.color : theme.accent;
+    // On the % scale each series is measured from its own first value: an average would sit away from
+    // the price, so overlays are hidden there (as in the PWA).
+    if (scale === 2 && (x.type === 'sma' || x.type === 'ema' || x.type === 'bb')) continue;
     if (x.type === 'sma' || x.type === 'ema') {
       const s = chart.addSeries(LWC.LineSeries, { ...over, color, lineWidth: 2 });
       s.setData(lineData(x.type === 'sma' ? smaOf(closes, x.n) : emaOf(closes, x.n)));
@@ -170,18 +186,74 @@ function render(p, keepZoom) {
   ensureChart();
   bars = (p.bars || []).map((b) => ({ time: b[0], open: b[1], high: b[2], low: b[3], close: b[4] }));
   $('empty').style.display = bars.length ? 'none' : 'flex';
-  const zoom = keepZoom ? chart.timeScale().getVisibleLogicalRange() : null;
+  const zoom = keepZoom || p.keepZoom ? chart.timeScale().getVisibleLogicalRange() : null;
+  chart.priceScale('right').applyOptions({ mode: p.scale || 0 });
   chart.applyOptions({ timeScale: { timeVisible: p.interval === '1h' || p.interval === '4h' } });
   makeMain(p.type === 'line' ? 'line' : 'candle');
   main.setData(mainData());
-  drawIndicators(p.indicators);
-  // Markers and levels drawn in the PWA (shared through the Worker), read-only here.
-  const markers = (p.markers || []).map((m) => ({ time: m.time, position: 'aboveBar', color: '#E3B65E', shape: 'arrowDown', text: m.text || '' }));
+  drawIndicators(p.indicators, p.scale || 0);
+  // Markers (shared with the PWA through the Worker) and the view's deposits and withdrawals.
+  const kfmt = (v) => (v >= 0 ? '+' : '−') + (Math.abs(v) >= 1000 ? (Math.abs(v) / 1000).toFixed(1).replace('.', ',') + 'k' : Math.round(Math.abs(v)));
+  const markers = (p.markers || []).map((m) => ({ time: m.time, position: 'aboveBar', color: '#E3B65E', shape: 'arrowDown', text: m.text || '' }))
+    .concat((p.flows || []).map((f) => ({ time: f.time, position: 'belowBar', color: f.amount >= 0 ? theme.up : theme.down, shape: f.amount >= 0 ? 'arrowUp' : 'arrowDown', text: kfmt(f.amount) })))
+    .sort((a, b) => a.time - b.time);
   if (!markersApi) markersApi = LWC.createSeriesMarkers(main, markers); else markersApi.setMarkers(markers);
   for (const l of priceLines) main.removePriceLine(l);
   priceLines = (p.levels || []).map((l) => main.createPriceLine({ price: l.price, color: '#B39DDB', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed, axisLabelVisible: true, title: l.text || '' }));
   if (zoom) chart.timeScale().setVisibleLogicalRange(zoom); else zoomTo(p.from);
   legend(null);
+  clearRuler();
+}
+
+// ---------- drawing tools ----------
+// "ruler" lives here only; "marker", "level" and "erase" taps go to the app, which saves the change
+// through the Worker (shared with the PWA) and sends the chart back.
+let tool = null, rulerA = null;
+const bridge = () => window.AppBridge;
+function setTool(t) { tool = t || null; clearRuler(); }
+function clearRuler() {
+  rulerA = null;
+  const r = document.getElementById('ruler');
+  if (r) r.remove();
+}
+function pointAt(param) {
+  if (!param || !param.point || !main) return null;
+  const logical = Math.round(chart.timeScale().coordinateToLogical(param.point.x));
+  const i = Math.max(0, Math.min(bars.length - 1, logical));
+  const price = main.coordinateToPrice(param.point.y);
+  return { i, time: bars[i] && bars[i].time, price, x: param.point.x, y: param.point.y };
+}
+function hitTest(pt) {
+  const p = payload || {};
+  for (const m of p.markers || []) if (m.id != null && Math.abs((bars.findIndex((b) => b.time === m.time)) - pt.i) <= 1) return { kind: 'marker', id: m.id, text: m.text };
+  for (const l of p.levels || []) { const y = main.priceToCoordinate(l.price); if (y != null && Math.abs(y - pt.y) <= 14) return { kind: 'level', id: l.id, text: l.text }; }
+  return null;
+}
+function drawRuler(a, b) {
+  clearRuler(); rulerA = null;
+  const box = document.createElement('div');
+  box.id = 'ruler';
+  const left = Math.min(a.x, b.x), top = Math.min(a.y, b.y);
+  Object.assign(box.style, { position: 'absolute', left: left + 'px', top: top + 'px', width: Math.abs(b.x - a.x) + 'px', height: Math.abs(b.y - a.y) + 'px',
+    background: (b.price >= a.price ? theme.up : theme.down) + '22', border: '1px solid ' + (b.price >= a.price ? theme.up : theme.down), zIndex: 2, pointerEvents: 'none' });
+  const lab = document.createElement('div');
+  const d = b.price - a.price, pctv = a.price ? d / a.price : 0;
+  lab.textContent = `${d >= 0 ? '+' : '−'}${usd(Math.abs(d))} (${pct(pctv)}) · ${Math.abs(b.i - a.i)} barre · ${fmtTime(bars[Math.min(a.i, b.i)].time)} → ${fmtTime(bars[Math.max(a.i, b.i)].time)}`;
+  Object.assign(lab.style, { position: 'absolute', left: '0', top: '-20px', whiteSpace: 'nowrap', font: '11px Inter, system-ui, sans-serif', color: theme.fg, background: theme.legendBg, padding: '1px 5px', borderRadius: '4px' });
+  box.appendChild(lab);
+  document.body.appendChild(box);
+}
+function onClick(param) {
+  if (!tool) return;
+  const pt = pointAt(param);
+  if (!pt || pt.time == null) return;
+  if (tool === 'ruler') {
+    if (!rulerA || document.getElementById('ruler')) { clearRuler(); rulerA = pt; }
+    else drawRuler(rulerA, pt);
+    return;
+  }
+  const msg = { type: 'tap', tool, time: pt.time, price: pt.price, hit: tool === 'erase' ? hitTest(pt) : null };
+  if (bridge()) bridge().postMessage(JSON.stringify(msg));
 }
 
 function zoomTo(from) {
@@ -231,3 +303,4 @@ function legend(time) {
 window.render = render;
 window.updateLast = updateLast;
 window.applyTheme = applyTheme;
+window.setTool = setTool;
