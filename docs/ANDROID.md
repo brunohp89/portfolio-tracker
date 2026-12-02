@@ -10,9 +10,9 @@ Plaid Items and the Wallet token already in place are reused as they are, and no
 |---|---|---|
 | Tracker (first page) | Value of the view (all, broker, crypto, or a custom set of symbols) at live prices, day change, net worth and liquidity, candle or line chart (1h, 4h, 1G, 1S; periods up to Max and "since the last contribution"; real history; $, % and log scale; deposits, withdrawals and trades on the chart), indicators (add and remove, as in the PWA), markers and levels (add, erase, clear the view), ruler, KPIs (total P&L with its parts, XIRR, TWR vs benchmark, "Perdita / ES 95%"), positions (sort by value, day or P&L), closed positions | `/snapshot`, `/labels`, `/indicators`, `/drawings`, Yahoo through `yahoo-proxy`, Coinbase, Finnhub |
 | Conti | Net liquidity (USD, EUR), accounts by group with bank logo and source (P, W, M), live dot, pending items and their check, credit use, transactions of an account, rename an account, manual accounts (add, edit, delete), Plaid: linked banks with their state, "Riconnetti", link a new bank, institution search; "Aggiorna ora" | `/wallet`, `/accounts/transactions`, `/accounts/manual`, `/accounts/rename`, `/institutions/logos`, `/plaid/*` |
-| Brief | The whole brief as native screens (every section of the brief: figures, charts, tables), from `portfolio_brief_data.json`; the HTML brief as a fallback when that file is missing; PDF (Android print, "Salva come PDF"), XLSX | `/brief/data`, `/brief`, `/brief/summary`, `/brief/xlsx` |
+| Brief | The brief one to one, drawn natively: the KPI cards (USD and EUR), every paragraph, stats list and table of every section with all columns (sortable, scrolled sideways), the folded tables, the world map of country exposure (tap a country), the calendar back to the start, and the charts drawn by the app; from the `page` and data of `portfolio_brief_data.json`. The HTML brief when that file is missing. PDF (Android print), XLSX | `/brief/data`, `/brief`, `/brief/summary`, `/brief/xlsx` |
 | Avvisi | History of every alert, filter by type, unread count on the tab | local |
-| Settings (gear) | Theme, screenshots, notification rules, Finnhub, version and updates, paired devices, disconnect | local and `/app/devices` |
+| Settings (gear) | Theme, screenshots, notification rules, Finnhub, time zone, Yahoo proxy and Finnhub key overrides, polling interval, refresh and export the snapshot, version and updates, paired devices, disconnect | local and `/app/devices` |
 
 Bank logos: for Plaid banks the Worker asks Plaid for the institution's logo and color
 (`/institutions/get_by_id`); for Wallet and manual accounts it matches the account name against the
@@ -24,8 +24,8 @@ Plaid Dashboard (API settings, "Allowed Android package names"): `io.github.brun
 for the signed release, `io.github.brunohp89.portfolio.debug` for debug builds. Without it Plaid
 refuses the link token and the app says so.
 
-Not in the app (still in the PWA): time zone setting, Yahoo proxy override, snapshot import and
-export. Daily and weekly candles use daily bars for the whole history
+Not in the app (still in the PWA): importing a snapshot from a file and copying the Worker's code,
+which only make sense on a computer. Daily and weekly candles use daily bars for the whole history
 (the PWA splits the last year at local midnight with hourly bars), so a crypto daily candle can start
 a few hours off local midnight.
 
