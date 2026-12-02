@@ -1,0 +1,285 @@
+package io.github.brunohp89.portfolio.ui.accounts
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.brunohp89.portfolio.MainActivity
+import io.github.brunohp89.portfolio.R
+import io.github.brunohp89.portfolio.data.Account
+import io.github.brunohp89.portfolio.data.ManualAccount
+import io.github.brunohp89.portfolio.data.WalletResponse
+import io.github.brunohp89.portfolio.notify.PeriodicCheck
+import io.github.brunohp89.portfolio.ui.ErrorLine
+import io.github.brunohp89.portfolio.ui.Eyebrow
+import io.github.brunohp89.portfolio.ui.Fmt
+import io.github.brunohp89.portfolio.ui.Muted
+import io.github.brunohp89.portfolio.ui.ScreenHeader
+import io.github.brunohp89.portfolio.ui.SettingsButton
+import io.github.brunohp89.portfolio.ui.StatusDot
+import io.github.brunohp89.portfolio.ui.WarnBox
+import io.github.brunohp89.portfolio.ui.signColor
+import io.github.brunohp89.portfolio.ui.theme.PortfolioThemeExtras
+import java.text.Collator
+import java.time.Instant
+import java.util.Locale
+
+/** One row of the list: a /wallet account or a manual one (no detail). */
+private data class Row(val id: String, val name: String, val currency: String, val balance: Double, val account: Account?, val manual: ManualAccount?)
+
+private data class Group(val title: String, val rows: List<Row>)
+
+/** Net liquidity in USD: /wallet totals plus the manual accounts, EUR at /wallet's rate. */
+fun liquidityUsd(w: WalletResponse): Double? {
+    val rate = w.fx?.rate
+    var total = w.totals?.usd ?: run {
+        if (rate == null) return null
+        (w.totals?.byCurrency?.get("USD") ?: 0.0) + (w.totals?.byCurrency?.get("EUR") ?: 0.0) * rate
+    }
+    for (m in w.manual.orEmpty()) {
+        total += when (m.currency) {
+            "USD" -> m.amount
+            "EUR" -> if (rate != null) m.amount * rate else return null
+            else -> 0.0
+        }
+    }
+    return total
+}
+
+private fun groups(w: WalletResponse): List<Group> {
+    val collator = Collator.getInstance(Locale.ITALY).apply { strength = Collator.PRIMARY }
+    val sort: (List<Row>) -> List<Row> = { rows -> rows.sortedWith { a, b -> collator.compare(a.name, b.name) } }
+    val rows = w.accounts.map { Row(it.id, it.name, it.currency, it.balance, it, null) }
+    val manual = w.manual.orEmpty().map { Row("manual:" + it.id, it.name, it.currency, it.amount, null, it) }
+    val cards = rows.filter { it.account?.type == "CreditCard" }
+    val loans = rows.filter { it.account?.type == "Loan" }
+    val cash = rows.filter { it.account?.type == "Cash" } + manual
+    val bank = rows - cards.toSet() - loans.toSet() - cash.toSet()
+    return listOf(
+        Group("Conti correnti e risparmio", sort(bank)),
+        Group("Carte di credito", sort(cards)),
+        Group("Prestiti", sort(loans)),
+        Group("Contanti e conti manuali", sort(cash)),
+    ).filter { it.rows.isNotEmpty() }
+}
+
+@Composable
+fun AccountsScreen(model: AccountsModel, onSettings: () -> Unit) {
+    val st by model.state.collectAsState()
+    val uri = LocalUriHandler.current
+    val w = st.wallet
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            ScreenHeader("Conti") {
+                OutlinedButton(onClick = model::forceRefresh, enabled = !st.forcing, contentPadding = PaddingValues(horizontal = 12.dp), modifier = Modifier.height(36.dp)) {
+                    if (st.forcing || st.loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                    else Icon(painterResource(R.drawable.ic_refresh), contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("  Aggiorna ora", style = MaterialTheme.typography.labelMedium)
+                }
+                SettingsButton(onSettings)
+            }
+        }
+        if (w == null) {
+            item {
+                if (st.error != null) ErrorLine(st.error!!) { model.load() }
+                else Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            }
+            return@LazyColumn
+        }
+        item { Summary(w, st) }
+        val broken = PeriodicCheck.brokenConnectors(w, Instant.now())
+        items(broken.entries.toList(), key = { "warn-" + it.key }) { (key, text) ->
+            val (title, body) = text.split('\n', limit = 2).let { it[0] to it.getOrNull(1) }
+            WarnBox(title, body, if (key.startsWith("plaid:")) "Riconnetti" else null, if (key.startsWith("plaid:")) ({ uri.openUri(MainActivity.PWA_URL) }) else null)
+        }
+        if (st.error != null) item { ErrorLine(st.error!!) { model.load() } }
+        if (st.forceNote != null) item { Muted(st.forceNote!!) }
+        for (g in groups(w)) {
+            item(key = "h-" + g.title) { Eyebrow(g.title, Modifier.padding(top = 4.dp)) }
+            items(g.rows, key = { it.id }) { row ->
+                AccountRow(row, st.open[row.id], onClick = { if (row.account != null) model.toggle(row.id) })
+            }
+        }
+        w.credit?.let { c ->
+            item {
+                Muted("Utilizzo complessivo delle carte: ${Fmt.money(c.owed)} su ${Fmt.money(c.limit)} (${Fmt.pct((c.utilizationPct ?: 0.0) / 100, 1, signed = false)})")
+            }
+        }
+        item { Legend() }
+    }
+}
+
+@Composable
+private fun Summary(w: WalletResponse, st: AccountsState) {
+    val liq = liquidityUsd(w)
+    val rate = w.fx?.rate
+    val pending = w.accounts.mapNotNull { a -> a.pending?.takeIf { it.known && it.amount != 0.0 }?.let { if (a.currency == "USD") it.amount else if (a.currency == "EUR" && rate != null) it.amount * rate else null } }.sum()
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Muted("Liquidità netta")
+        Text(Fmt.money(liq, "USD"), style = MaterialTheme.typography.displayMedium.copy(fontSize = MaterialTheme.typography.displayMedium.fontSize * 0.82f))
+        val parts = buildList {
+            if (liq != null && rate != null) add("≈ " + Fmt.money(liq / rate, "EUR"))
+            if (pending != 0.0) add("in sospeso " + Fmt.signedMoney(pending, "USD"))
+            if (rate != null) add("EURUSD " + Fmt.number(rate, 4))
+        }
+        Muted(parts.joinToString(" · "))
+        val asOf = if (st.fromCache) "Copia salvata, aggiornamento in corso…" else w.generatedAt?.let { "Aggiornato " + Fmt.whenShort(it) }
+        if (asOf != null) Muted(asOf)
+        if (w.wallet?.ok == false) {
+            Text(
+                "Wallet non risponde: i conti letti solo da Wallet sono fermi" + (w.wallet.staleSince?.let { " al " + Fmt.whenShort(it) } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+                color = PortfolioThemeExtras.market.warn,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountRow(row: Row, detail: DetailState?, onClick: () -> Unit) {
+    val a = row.account
+    val m = PortfolioThemeExtras.market
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(enabled = a != null, onClick = onClick).padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(row.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SourceTag(if (a == null) "M" else if (a.source == "plaid") "P" else if (a.bankSync) "W" else "M")
+                    if (a?.balanceLive == true) StatusDot(m.up, 6)
+                    Muted(syncText(a), maxLines = 1)
+                }
+                pendingText(a)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            Text(Fmt.money(row.balance, row.currency, 2), style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = if (row.balance < 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface)
+        }
+        val credit = a?.credit
+        if (credit?.limit != null && credit.limit > 0) {
+            val pct = ((credit.utilizationPct ?: 0.0) / 100).coerceIn(0.0, 1.0).toFloat()
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                Box(Modifier.fillMaxWidth(pct).height(4.dp).clip(RoundedCornerShape(2.dp)).background(if (pct > 0.3f) m.warn else MaterialTheme.colorScheme.primary))
+            }
+            Muted("${Fmt.pct(pct.toDouble(), 0, signed = false)} del limite di ${Fmt.money(credit.limit, row.currency)}", Modifier.padding(top = 4.dp, bottom = 8.dp))
+        }
+        if (detail != null) Detail(detail, row.currency)
+    }
+}
+
+private fun syncText(a: Account?): String {
+    if (a == null) return "inserito a mano"
+    if (a.source == "plaid") {
+        val parts = mutableListOf<String>()
+        parts += if (a.balanceLive) "live " + Fmt.whenShort(a.lastSync) else "sync " + Fmt.whenShort(a.lastSync)
+        if (a.txUpdatedAt != null) parts += "mov. " + Fmt.whenShort(a.txUpdatedAt)
+        return parts.joinToString(" · ")
+    }
+    return if (a.bankSync) "sync " + Fmt.whenShort(a.lastSync) else "inserito a mano in Wallet"
+}
+
+private fun pendingText(a: Account?): String? {
+    val p = a?.pending ?: return null
+    if (!p.known || p.amount == 0.0) return null
+    val mark = when (p.check) {
+        "ok" -> " ✓"
+        "differs" -> " ?"
+        "inferred" -> " ≈"
+        else -> ""
+    }
+    return "in sospeso " + Fmt.signedMoney(p.amount, a.currency, 2) + mark
+}
+
+@Composable
+private fun SourceTag(t: String) {
+    Text(
+        t,
+        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun Detail(d: DetailState, currency: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        when {
+            d.loading -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            d.error != null -> ErrorLine(d.error)
+            else -> {
+                val t = d.data ?: return@Column
+                if (t.source == "plaid" && t.posted != null) {
+                    Muted("Contabilizzato ${Fmt.money(t.posted, currency, 2)} + in sospeso ${Fmt.signedMoney(t.pending, currency, 2)}" +
+                        (if ((t.unlisted ?: 0.0) != 0.0) " (≈ ${Fmt.money(t.unlisted, currency, 2)} dal disponibile)" else "") +
+                        " = ${Fmt.money(t.balance, currency, 2)}")
+                }
+                val list = t.transactions.orEmpty()
+                if (list.isEmpty()) Muted("Nessun movimento recente")
+                for (x in list) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(x.name.ifBlank { "—" }, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val status = when (x.status) {
+                                "pending" -> "in sospeso"
+                                "excluded" -> "sostituito dal contabilizzato"
+                                "uncleared" -> "non confermato"
+                                else -> if (x.transfer) "trasferimento" else null
+                            }
+                            Muted(listOfNotNull(Fmt.whenShort(x.date), status).joinToString(" · "))
+                        }
+                        Text(
+                            Fmt.signedMoney(x.amount, t.currency ?: currency, 2),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (x.status == "excluded") MaterialTheme.colorScheme.onSurfaceVariant else signColor(x.amount),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Legend() {
+    Muted("P = Plaid (saldo della banca, in sospeso incluso) · W = sincronizzazione Wallet · M = inserito a mano. " +
+        "Pallino verde = saldo letto in tempo reale. ✓ la banca conferma il sospeso, ? non coincide, ≈ dedotto dal disponibile.")
+}

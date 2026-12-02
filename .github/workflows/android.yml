@@ -12,7 +12,9 @@ on:
   push:
     paths:
       - "android/**"
+      - "tracker.js"
       - ".github/workflows/android.yml"
+      - ".github/kotlin-problem-matcher.json"
   workflow_dispatch:
 
 concurrency:
@@ -43,6 +45,13 @@ jobs:
       - uses: android-actions/setup-android@v4
 
       - uses: gradle/actions/setup-gradle@v6
+
+      # Kotlin compiler errors and warnings become annotations on the commit.
+      - name: Register Kotlin problem matcher
+        run: echo "::add-matcher::${{ github.workspace }}/.github/kotlin-problem-matcher.json"
+
+      - name: Unit tests (Kotlin port checked against tracker.js)
+        run: ./gradlew testDebugUnitTest
 
       - name: Decode signing key
         if: env.HAS_KEYSTORE == 'true'

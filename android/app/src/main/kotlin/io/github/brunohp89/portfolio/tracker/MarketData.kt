@@ -1,0 +1,159 @@
+package io.github.brunohp89.portfolio.tracker
+
+import io.github.brunohp89.portfolio.core.Bar
+import io.github.brunohp89.portfolio.core.Nyse
+import io.github.brunohp89.portfolio.core.Position
+import io.github.brunohp89.portfolio.data.Http
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import okhttp3.Request
+import java.io.IOException
+import java.net.URLEncoder
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+
+/** Price data of one symbol: last price, previous close and time, from a quote. */
+data class Quote(val price: Double, val prev: Double?, val t: Long?)
+
+/**
+ * Yahoo Finance (through the yahoo-proxy Worker, the snapshot's config.proxy) and Coinbase Exchange,
+ * as in tracker.js: Yahoo chart and spark endpoints, Coinbase candles for crypto, a short cache.
+ */
+class MarketData(private val proxyBase: String?) {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val yahooLimit = Semaphore(4)
+    private val coinbaseLimit = Semaphore(1)
+    private val cache = ConcurrentHashMap<String, Pair<Long, List<Bar>>>()
+
+    val hasProxy: Boolean get() = !proxyBase.isNullOrBlank()
+
+    private fun proxyUrl(path: String): String? {
+        var base = proxyBase?.trim()?.trimEnd('/') ?: return null
+        if (base.isEmpty()) return null
+        if (!base.startsWith("http")) base = "https://$base"
+        return base + path
+    }
+
+    private suspend fun getJson(url: String): kotlinx.serialization.json.JsonElement = withContext(Dispatchers.IO) {
+        Http.client.newCall(Request.Builder().url(url).build()).execute().use { res ->
+            if (!res.isSuccessful) throw IOException("HTTP ${res.code}")
+            json.parseToJsonElement(res.body.string())
+        }
+    }
+
+    fun yahooSymbol(p: Position): String = if (p.kind == "crypto") "${p.symbol}-USD" else p.symbol.replace('.', '-')
+
+    /** Yahoo chart bars: interval "60m" or "1d" between [start] and [end] (UTC seconds), or a [range]. */
+    suspend fun yahooChart(ysym: String, interval: String, start: Long, end: Long, range: String? = null): Pair<List<Bar>, Quote?> {
+        val span = if (range != null) "range=$range" else "period1=$start&period2=$end"
+        val url = proxyUrl("/v8/finance/chart/${URLEncoder.encode(ysym, "UTF-8")}?interval=$interval&$span&includePrePost=false") ?: throw IOException("Proxy Yahoo non configurato")
+        val j = yahooLimit.withPermit { getJson(url) }.jsonObject
+        val res = (j["chart"] as? JsonObject)?.get("result")?.let { (it as? JsonArray)?.firstOrNull() as? JsonObject } ?: throw IOException("risposta Yahoo vuota")
+        val ts = (res["timestamp"] as? JsonArray)?.map { (it as? JsonPrimitive)?.longOrNull } ?: emptyList()
+        val q = ((res["indicators"] as? JsonObject)?.get("quote") as? JsonArray)?.firstOrNull() as? JsonObject
+        fun col(k: String) = (q?.get(k) as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull }
+        val o = col("open"); val h = col("high"); val l = col("low"); val c = col("close")
+        val bars = ArrayList<Bar>(ts.size)
+        for (i in ts.indices) {
+            val t = ts[i] ?: continue
+            val close = c?.getOrNull(i) ?: continue
+            if (!close.isFinite()) continue
+            val open = o?.getOrNull(i) ?: close
+            bars += Bar(t, open, h?.getOrNull(i) ?: maxOf(open, close), l?.getOrNull(i) ?: minOf(open, close), close)
+        }
+        val m = res["meta"] as? JsonObject
+        val price = (m?.get("regularMarketPrice") as? JsonPrimitive)?.doubleOrNull
+        val prev = ((m?.get("chartPreviousClose") ?: m?.get("previousClose")) as? JsonPrimitive)?.doubleOrNull
+        val t = (m?.get("regularMarketTime") as? JsonPrimitive)?.longOrNull
+        return bars to price?.let { Quote(it, prev, t) }
+    }
+
+    /** Coinbase Exchange candles (300 per request), oldest first. */
+    suspend fun coinbaseCandles(product: String, gran: Long, start: Long, end: Long): List<Bar> {
+        val out = ArrayList<Bar>()
+        var e = end
+        while (e > start) {
+            val s = maxOf(start, e - gran * 300)
+            val url = "https://api.exchange.coinbase.com/products/$product/candles?granularity=$gran" +
+                "&start=${Instant.ofEpochSecond(s)}&end=${Instant.ofEpochSecond(e)}"
+            val rows = coinbaseLimit.withPermit {
+                val r = getJson(url)
+                delay(340) // public API: about 3 requests a second
+                r
+            } as? JsonArray ?: throw IOException("risposta Coinbase non valida")
+            for (k in rows) {
+                val a = k.jsonArray
+                fun n(i: Int) = (a[i] as JsonPrimitive).doubleOrNull ?: 0.0
+                out += Bar((a[0] as JsonPrimitive).longOrNull ?: continue, n(3), n(2), n(1), n(4))
+            }
+            if (rows.isEmpty() && out.isNotEmpty()) break
+            e = s
+        }
+        return out.sortedBy { it.t }.distinctBy { it.t }
+    }
+
+    /**
+     * Bars of one position: hourly ("1h") or daily ("1d"). Crypto from Coinbase (Yahoo for long daily
+     * windows), the rest from Yahoo; fund NAVs placed at 16:00 New York time. Cached 5 minutes.
+     */
+    suspend fun bars(p: Position, base: String, start: Long, end: Long): List<Bar> {
+        val daily = base == "1d" || p.kind == "fund"
+        val fetchStart = if (p.kind == "fund") start - 10 * 86_400 else start
+        val key = "${p.symbol}|$daily|${fetchStart / 600}"
+        cache[key]?.let { (at, bars) -> if (System.currentTimeMillis() - at < 5 * 60_000) return bars }
+        val gran = if (daily) 86_400L else 3_600L
+        var bars: List<Bar> = if (p.kind == "crypto") {
+            val requests = (end - fetchStart) / (gran * 300) + 1
+            val viaCb: suspend () -> List<Bar> = { coinbaseCandles("${p.symbol}-USD", gran, fetchStart, end) }
+            val viaYahoo: suspend () -> List<Bar> = { yahooChart(yahooSymbol(p), if (daily) "1d" else "60m", fetchStart, end).first }
+            if (hasProxy && requests > 6) runCatching { viaYahoo() }.getOrElse { viaCb() }
+            else runCatching { viaCb() }.getOrElse { if (hasProxy) viaYahoo() else throw it }
+        } else {
+            yahooChart(yahooSymbol(p), if (daily) "1d" else "60m", fetchStart, end).first
+        }
+        if (p.kind == "fund") bars = bars.map { it.copy(t = Nyse.closeOf(Math.floorDiv(it.t, 86_400L) * 86_400L)) }
+        if (p.kind == "crypto" && daily) bars = bars.map { it.copy(t = it.t + 12 * 3600) }
+        cache[key] = System.currentTimeMillis() to bars
+        return bars
+    }
+
+    /** Spark quotes for up to 20 Yahoo symbols per call. */
+    suspend fun spark(ysyms: List<String>): Map<String, Quote> {
+        val url = proxyUrl("/v8/finance/spark?symbols=" + ysyms.joinToString(",") { URLEncoder.encode(it, "UTF-8") } + "&range=1d&interval=5m") ?: return emptyMap()
+        val j = yahooLimit.withPermit { getJson(url) }
+        val out = HashMap<String, Quote>()
+        val results = ((j as? JsonObject)?.get("spark") as? JsonObject)?.get("result") as? JsonArray
+        if (results != null) {
+            for (r in results) {
+                val o = r as? JsonObject ?: continue
+                val sym = (o["symbol"] as? JsonPrimitive)?.content ?: continue
+                val m = ((o["response"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("meta") as? JsonObject ?: continue
+                val price = (m["regularMarketPrice"] as? JsonPrimitive)?.doubleOrNull ?: continue
+                val prev = ((m["chartPreviousClose"] ?: m["previousClose"]) as? JsonPrimitive)?.doubleOrNull
+                out[sym] = Quote(price, prev, (m["regularMarketTime"] as? JsonPrimitive)?.longOrNull)
+            }
+        } else if (j is JsonObject) {
+            // Newer spark format: { SYM: { close: [...], timestamp: [...], chartPreviousClose } }
+            for ((sym, v) in j) {
+                val o = v as? JsonObject ?: continue
+                val closes = (o["close"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull } ?: continue
+                val last = closes.lastOrNull() ?: continue
+                val prev = ((o["chartPreviousClose"] ?: o["previousClose"]) as? JsonPrimitive)?.doubleOrNull
+                val t = (o["timestamp"] as? JsonArray)?.lastOrNull()?.let { (it as? JsonPrimitive)?.longOrNull }
+                out[sym] = Quote(last, prev, t)
+            }
+        }
+        return out
+    }
+}

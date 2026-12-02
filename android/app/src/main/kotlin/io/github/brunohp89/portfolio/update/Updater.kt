@@ -1,0 +1,91 @@
+package io.github.brunohp89.portfolio.update
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import io.github.brunohp89.portfolio.BuildConfig
+import io.github.brunohp89.portfolio.data.AppJson
+import io.github.brunohp89.portfolio.data.Http
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+
+/** A published build of the app on GitHub Releases. */
+data class Release(val versionCode: Int, val name: String, val apkUrl: String, val pageUrl: String, val sizeBytes: Long)
+
+/**
+ * In-app updates from the repository's GitHub Releases (public API, no token). The APK is
+ * downloaded into the app's cache and handed to Android's package installer, which always asks
+ * the user to confirm; Android also refuses an APK signed with a different key.
+ */
+object Updater {
+    private const val LATEST = "https://api.github.com/repos/brunohp89/portfolio-tracker/releases/latest"
+    private val TAG = Regex("""^android-v(\d+)$""")
+
+    @Serializable
+    private data class GhRelease(val tag_name: String = "", val name: String? = null, val html_url: String = "", val assets: List<GhAsset> = emptyList())
+
+    @Serializable
+    private data class GhAsset(val name: String = "", val browser_download_url: String = "", val size: Long = 0)
+
+    /** Latest release when it is newer than this build, else null. */
+    suspend fun newer(): Release? = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(LATEST).header("Accept", "application/vnd.github+json").build()
+        Http.client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) throw IOException("GitHub ha risposto ${res.code}")
+            val r = AppJson.decodeFromString<GhRelease>(res.body.string())
+            val code = TAG.find(r.tag_name)?.groupValues?.get(1)?.toIntOrNull() ?: return@withContext null
+            val apk = r.assets.firstOrNull { it.name.endsWith(".apk") } ?: return@withContext null
+            if (code <= BuildConfig.VERSION_CODE) null
+            else Release(code, r.name ?: r.tag_name, apk.browser_download_url, r.html_url, apk.size)
+        }
+    }
+
+    suspend fun download(context: Context, release: Release, onProgress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val target = File(dir, "portfolio-${release.versionCode}.apk")
+        Http.client.newCall(Request.Builder().url(release.apkUrl).build()).execute().use { res ->
+            if (!res.isSuccessful) throw IOException("Download non riuscito (${res.code})")
+            val total = res.body.contentLength().takeIf { it > 0 } ?: release.sizeBytes
+            res.body.byteStream().use { input ->
+                target.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var done = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+                    }
+                }
+            }
+        }
+        target
+    }
+
+    /** True when the user has allowed this app to install packages (asked once, in the system settings). */
+    fun canInstall(context: Context): Boolean = context.packageManager.canRequestPackageInstalls()
+
+    fun askInstallPermission(context: Context) {
+        context.startActivity(
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+
+    fun install(context: Context, apk: File) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+}
