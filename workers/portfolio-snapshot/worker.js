@@ -54,7 +54,7 @@
  *   POST /app/pair           {name, scope?} -> {deviceId, token}: a token of its own for one device (Android
  *                            app). Only the main TOKEN can pair. scope "full" (default) opens every other
  *                            route; scope "notify" (background checks) only GET /transactions/recent,
- *                            /wallet and /check. Only the tokens' SHA-256 is kept, in PLAID_KV ("devices")
+ *                            /wallet, /check and /brief/summary, and revoking itself. Only the tokens' SHA-256 is kept, in PLAID_KV ("devices")
  *   GET  /app/devices        paired devices (id, name, date), never their tokens
  *   POST /app/devices/revoke {id} -> removes a device; the main TOKEN can revoke any device, a device
  *                            token only itself
@@ -113,7 +113,7 @@ export default {
         return json(await pairDevice(env, (await request.json().catch(() => ({}))) || {}), 200, cors);
       }
       if (request.method === "POST" && path === "/app/devices/revoke") {
-        const caller = await requireFull(request, env);
+        const caller = await requireToken(request, env); // any device may revoke itself (checked inside)
         return json(await revokeDevice(env, caller, (await request.json().catch(() => ({}))) || {}), 200, cors);
       }
       if (request.method === "POST" && PLAID_POST_ROUTES[path]) {
@@ -239,7 +239,7 @@ const DEVICES_MAX = 20;
 const DEVICE_TOKEN_PREFIX = "pd_";
 /** GET routes a "notify" token may read (the Android app's background checks). Everything else, POSTs
  * included, refuses it. */
-const NOTIFY_ROUTES = new Set(["/transactions/recent", "/wallet", "/check"]);
+const NOTIFY_ROUTES = new Set(["/transactions/recent", "/wallet", "/check", "/brief/summary"]);
 /** Device list kept in memory briefly, so a request does not read KV every time (a revocation reaches
  * other isolates within this time). */
 const DEVICES_TTL_MS = 60 * 1000;
