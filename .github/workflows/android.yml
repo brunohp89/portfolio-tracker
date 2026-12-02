@@ -51,7 +51,7 @@ jobs:
         run: echo "::add-matcher::${{ github.workspace }}/.github/kotlin-problem-matcher.json"
 
       - name: Unit tests (Kotlin port checked against tracker.js)
-        run: ./gradlew testDebugUnitTest
+        run: ./gradlew testDebugUnitTest 2>&1 | tee -a "$RUNNER_TEMP/gradle.log"
 
       - name: Decode signing key
         if: env.HAS_KEYSTORE == 'true'
@@ -68,15 +68,33 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          ./gradlew assembleRelease
+          ./gradlew assembleRelease 2>&1 | tee -a "$RUNNER_TEMP/gradle.log"
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/portfolio-0.1.$VERSION_CODE.apk"
 
       - name: Build debug APK (no signing secrets)
         if: env.HAS_KEYSTORE != 'true'
         run: |
           echo "::warning::Signing secrets not set: building a debug APK that cannot update a previous install."
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug 2>&1 | tee -a "$RUNNER_TEMP/gradle.log"
           cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/portfolio-0.1.$VERSION_CODE-debug.apk"
+
+      # On failure, the reasons become annotations on the commit (readable without opening the log).
+      - name: Report failures
+        if: failure()
+        run: |
+          log="$RUNNER_TEMP/gradle.log"
+          [ -f "$log" ] || exit 0
+          grep -E '^e: ' "$log" | head -40 | sed 's/^/::error::/' || true
+          for f in $(find . -path '*/test-results/*' -name '*.xml'); do
+            python3 - "$f" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          for tc in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+              for fail in list(tc.iter("failure")) + list(tc.iter("error")):
+                  msg = (fail.get("message") or fail.text or "").strip().splitlines()[:3]
+                  print("::error::" + tc.get("classname", "") + "." + tc.get("name", "") + ": " + " | ".join(msg)[:900])
+          PY
+          done
+          awk '/What went wrong:/{f=1;n=0} f&&n<25{print;n++}' "$log" | tr '\n' '\r' | sed 's/\r/%0A/g; s/^/::error title=Gradle::/' ; echo
 
       - name: Remove signing key
         if: always()
