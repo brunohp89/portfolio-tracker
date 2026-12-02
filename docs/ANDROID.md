@@ -50,9 +50,9 @@ a few hours off local midnight.
 - **Revoking a lost phone.** From any device with the main token:
   `curl -X POST -H "Authorization: Bearer <TOKEN>" -d '{"id":"<device id>"}' <worker>/app/devices/revoke`
   (ids from `GET /app/devices`). The PWA keeps working: its token is not affected.
-- WebViews: the chart page is bundled with the app, runs with network and file access off and no
-  JavaScript bridge; the brief page runs its own scripts, loads only Google Fonts, has no bridge, and
-  opens links in the browser.
+- WebViews: only the HTML brief (the fallback when the brief data is missing) runs in one: it runs
+  its own scripts, loads only Google Fonts, has no bridge, and opens links in the browser. The
+  Tracker's chart is native.
 
 ## 3. Notifications
 
