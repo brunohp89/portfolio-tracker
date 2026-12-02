@@ -69,11 +69,13 @@ fun SettingsButton(onClick: () -> Unit) {
 }
 
 @Composable
-fun SurfaceCard(modifier: Modifier = Modifier, padding: PaddingValues = PaddingValues(14.dp), onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+fun SurfaceCard(modifier: Modifier = Modifier, padding: PaddingValues = PaddingValues(14.dp), onClick: (() -> Unit)? = null, clipContent: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+    // clipContent = false for cards holding a WebView: a rounded clip makes Android compose the WebView
+    // offscreen, where its accelerated canvases (the chart) can go missing while its text still shows.
     Column(
         modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .then(if (clipContent) Modifier.clip(RoundedCornerShape(16.dp)) else Modifier)
+            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(16.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(padding),
         verticalArrangement = Arrangement.spacedBy(4.dp),

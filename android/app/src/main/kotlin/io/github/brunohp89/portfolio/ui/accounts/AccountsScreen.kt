@@ -42,6 +42,8 @@ import io.github.brunohp89.portfolio.ui.BankAvatar
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -200,10 +202,10 @@ private fun Summary(w: WalletResponse, st: AccountsState) {
         Text(Fmt.money(liq, "USD"), style = MaterialTheme.typography.displayMedium.copy(fontSize = MaterialTheme.typography.displayMedium.fontSize * 0.82f))
         val parts = buildList {
             if (liq != null && rate != null) add("≈ " + Fmt.money(liq / rate, "EUR"))
-            if (pending != 0.0) add("in sospeso " + Fmt.signedMoney(pending, "USD"))
             if (rate != null) add("EURUSD " + Fmt.number(rate, 4))
         }
         Muted(parts.joinToString(" · "))
+        if (pending != 0.0) Text("In sospeso " + Fmt.signedMoney(pending, "USD"), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = pendingColor())
         val asOf = if (st.fromCache) "Copia salvata, aggiornamento in corso…" else w.generatedAt?.let { "Aggiornato " + Fmt.whenShort(it) }
         if (asOf != null) Muted(asOf)
         if (w.wallet?.ok == false) {
@@ -235,7 +237,7 @@ private fun AccountRow(row: Row, detail: DetailState?, logo: io.github.brunohp89
                     if (a?.balanceLive == true) StatusDot(m.up, 6)
                     Muted(syncText(a), maxLines = 1)
                 }
-                pendingText(a)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                pendingText(a)?.let { Text(it, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = pendingColor()) }
             }
             Text(Fmt.money(row.balance, row.currency, 2), style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = if (row.balance < 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface)
         }
@@ -339,9 +341,15 @@ private fun Detail(d: DetailState, currency: String) {
             else -> {
                 val t = d.data ?: return@Column
                 if (t.source == "plaid" && t.posted != null) {
-                    Muted("Contabilizzato ${Fmt.money(t.posted, currency, 2)} + in sospeso ${Fmt.signedMoney(t.pending, currency, 2)}" +
-                        (if ((t.unlisted ?: 0.0) != 0.0) " (≈ ${Fmt.money(t.unlisted, currency, 2)} dal disponibile)" else "") +
-                        " = ${Fmt.money(t.balance, currency, 2)}")
+                    Text(
+                        androidx.compose.ui.text.buildAnnotatedString {
+                            append("Contabilizzato ${Fmt.money(t.posted, currency, 2)} + ")
+                            withStyle(androidx.compose.ui.text.SpanStyle(color = pendingColor(), fontWeight = FontWeight.Medium)) { append("in sospeso ${Fmt.signedMoney(t.pending, currency, 2)}") }
+                            if ((t.unlisted ?: 0.0) != 0.0) append(" (≈ ${Fmt.money(t.unlisted, currency, 2)} dal disponibile)")
+                            append(" = ${Fmt.money(t.balance, currency, 2)}")
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 val list = t.transactions.orEmpty()
                 if (list.isEmpty()) Muted("Nessun movimento recente")
@@ -355,12 +363,24 @@ private fun Detail(d: DetailState, currency: String) {
                                 "uncleared" -> "non confermato"
                                 else -> if (x.transfer) "trasferimento" else null
                             }
-                            Muted(listOfNotNull(Fmt.whenShort(x.date), status).joinToString(" · "))
+                            val held = x.status == "pending" || x.status == "hold"
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Muted(Fmt.whenShort(x.date))
+                                if (held) {
+                                    // As in the PWA: a gold badge and a gold amount for what is still pending
+                                    Text(if (x.status == "hold") "dal disponibile" else "in sospeso", style = MaterialTheme.typography.labelSmall, color = pendingColor(),
+                                        modifier = Modifier.border(1.dp, pendingColor(), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
+                                } else status?.let { Muted(it) }
+                            }
                         }
                         Text(
                             Fmt.signedMoney(x.amount, t.currency ?: currency, 2),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (x.status == "excluded") MaterialTheme.colorScheme.onSurfaceVariant else signColor(x.amount),
+                            color = when {
+                                x.status == "pending" || x.status == "hold" -> pendingColor()
+                                x.status == "excluded" -> MaterialTheme.colorScheme.onSurfaceVariant
+                                else -> signColor(x.amount)
+                            },
                         )
                     }
                 }
@@ -382,3 +402,8 @@ fun android.content.Context.findMainActivity(): MainActivity? = when (this) {
     is android.content.ContextWrapper -> baseContext.findMainActivity()
     else -> null
 }
+
+/** Pending amounts in the PWA's gold (#F0B429); a darker gold on the light theme, where that one is unreadable. */
+@Composable
+internal fun pendingColor(): androidx.compose.ui.graphics.Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) androidx.compose.ui.graphics.Color(0xFFF0B429) else androidx.compose.ui.graphics.Color(0xFF9A6700)

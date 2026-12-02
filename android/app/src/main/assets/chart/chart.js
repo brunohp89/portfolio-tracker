@@ -3,7 +3,17 @@
 // updateLast(json). Indicator math is the same as tracker.js (SMA, EMA seeded with SMA, Bollinger
 // with population SD, Wilder's RSI, MACD), so values match the PWA.
 'use strict';
-window.addEventListener('error', (e) => { console.error(String(e.message || e)); showError(String(e.message || e)); });
+const errors = [];
+window.addEventListener('error', (e) => { errors.push(String(e.message || e)); console.error(String(e.message || e)); showError(String(e.message || e)); });
+// 2D canvases backed by memory instead of the GPU: drawn into the page's own tiles, so the chart shows
+// even where Android composes the WebView offscreen and drops accelerated canvases.
+(() => {
+  const orig = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, opts) {
+    if (type === '2d') opts = Object.assign({}, opts || {}, { willReadFrequently: true });
+    return orig.call(this, type, opts);
+  };
+})();
 function showError(msg) {
   const el = document.getElementById('empty');
   if (!el) return;
@@ -226,7 +236,10 @@ function cleanBars(raw) {
 }
 
 /** Draws a payload: { type, bars: [[t,o,h,l,c]], from, indicators, markers, levels }. */
+let diagTimer = 0;
 function render(p, keepZoom) {
+  clearTimeout(diagTimer);
+  diagTimer = setTimeout(diagnose, 1500);
   if (typeof p === 'string') p = JSON.parse(p);
   payload = p;
   ensureChart();
@@ -367,6 +380,33 @@ function legend(time) {
     if (trades.length > 4) add(` e altre ${trades.length - 4}`, theme.text);
   }
 }
+
+/** What the app shows under "Diagnostica del grafico": page and chart sizes, canvases, painted or not, errors. */
+function diagnose() {
+  const el = $('chart');
+  const r = el.getBoundingClientRect();
+  const canvases = [...el.querySelectorAll('canvas')];
+  let painted = 0;
+  for (const c of canvases) {
+    if (!c.width || !c.height) continue;
+    try {
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      for (let i = 3; i < d.length; i += 4 * 97) if (d[i]) { painted++; break; }
+    } catch (e) { /* tainted or lost */ }
+  }
+  const msg = {
+    type: 'diag',
+    ua: (navigator.userAgent.match(/Chrome\/[\d.]+/) || [''])[0],
+    dpr: window.devicePixelRatio, view: `${window.innerWidth}x${window.innerHeight}`, box: `${Math.round(r.width)}x${Math.round(r.height)}`,
+    ro: typeof ResizeObserver === 'function', bars: bars.length,
+    canvases: canvases.map((c) => `${c.width}x${c.height}@${c.style.width || '?'}x${c.style.height || '?'}`).join(' '),
+    painted, errors: errors.slice(-3),
+  };
+  if (window.AppBridge) window.AppBridge.postMessage(JSON.stringify(msg));
+  if (bars.length && canvases.length && !painted) showError('il grafico non si è disegnato (' + msg.box + ', ' + canvases.length + ' canvas)');
+  return msg;
+}
+window.diagnose = diagnose;
 
 window.render = render;
 window.updateLast = updateLast;
