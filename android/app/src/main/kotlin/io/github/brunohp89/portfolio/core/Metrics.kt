@@ -126,6 +126,16 @@ class Metrics(
 
     data class Flow(val date: String, val amount: Double)
 
+    /** Trades of the view (tracker.js tradeEvents): crypto is what left the wallet, broker the rest. */
+    fun scopeTrades(): List<Trade> = snap.trades.orEmpty().filter {
+        when (scope) {
+            Scope.CUSTOM -> it.symbol in custom
+            Scope.CRYPTO -> it.kind == "sent"
+            Scope.BROKER -> it.kind != "sent"
+            Scope.ALL -> true
+        }
+    }
+
     /** External flows of the view, money in > 0 (tracker.js scopeFlows). */
     fun scopeFlows(): List<Flow>? {
         if (scope == Scope.CUSTOM) return null // flows are per account, not per symbol

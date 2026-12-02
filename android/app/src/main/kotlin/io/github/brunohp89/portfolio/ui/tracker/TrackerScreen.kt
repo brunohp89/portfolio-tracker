@@ -232,6 +232,7 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                     ChipRow(listOf("candle" to "Candele", "line" to "Linea"), if (st.candles) "candle" else "line", { model.setCandles(it == "candle") })
                     ChipRow(listOf("0" to "$", "2" to "%", "1" to "Log"), st.scaleMode.toString(), { model.setScale(it.toInt()) })
                     ChipRow(listOf("f" to "Versamenti"), if (st.showFlows) "f" else "", { model.setShowFlows(!st.showFlows) })
+                    ChipRow(listOf("t" to "Operazioni"), if (st.showTrades) "t" else "", { model.setShowTrades(!st.showTrades) })
                 }
                 // Drawing tools: shared with the PWA through the Worker.
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

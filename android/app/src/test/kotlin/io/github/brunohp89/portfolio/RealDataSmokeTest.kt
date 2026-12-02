@@ -43,12 +43,14 @@ class RealDataSmokeTest {
 
         val labels = AppJson.decodeFromString<LabelsResponse>(File(dir, "labels.json").readText()).labels
         val snap = SnapshotParser.parse(File(dir, "snapshot.json").readText())
-        println("snapshot: ${snap.positions.size} positions, history ${snap.history?.dates?.size} days, flows ${snap.flows?.keys?.size} accounts, benchmark ${snap.benchmark != null}")
+        println("snapshot: ${snap.positions.size} positions, history ${snap.history?.dates?.size} days, flows ${snap.flows?.keys?.size} accounts, benchmark ${snap.benchmark != null}, trades ${snap.trades?.size}")
         for (scope in Scope.entries) {
-            val m = Metrics(snap, scope, labels.broker ?: "Broker", labels.brokerKey ?: "broker", PriceSource { p: Position -> p.price })
+            // The custom view gets the first market symbol, as a user would pick one.
+            val custom = if (scope == Scope.CUSTOM) setOfNotNull(snap.positions.firstOrNull { it.isMarket }?.symbol) else emptySet()
+            val m = Metrics(snap, scope, labels.broker ?: "Broker", labels.brokerKey ?: "broker", PriceSource { p: Position -> p.price }, custom = custom)
             val k = m.kpis()
             val twr = m.twr()
-            println("$scope: positions=${m.positions.size} value>0=${k.value > 0} irr=${m.irr()?.rate != null} twr=${twr != null} bench=${twr?.let { m.bench(it, emptyMap()) } != null} real=${m.realHistory()?.size}")
+            println("$scope: positions=${m.positions.size} value>0=${k.value > 0} irr=${m.irr()?.rate != null} twr=${twr != null} bench=${twr?.let { m.bench(it, emptyMap()) } != null} real=${m.realHistory()?.size} trades=${m.scopeTrades().size}")
             assertTrue(k.value > 0)
         }
     }

@@ -34,7 +34,12 @@ data class Snapshot(
     val history: History?,
     val proxy: String?,
     val finnhub: String?,
+    /** Trades of the snapshot (buy, sell, reinvest, out, sent), null when the snapshot has none. */
+    val trades: List<Trade>? = null,
 )
+
+/** One trade: [date, symbol, kind, quantity, amount?] in the snapshot. */
+data class Trade(val date: String, val symbol: String, val kind: String, val qty: Double, val amount: Double?)
 
 data class Position(
     val symbol: String,
@@ -152,6 +157,16 @@ object SnapshotParser {
             history = history,
             proxy = config?.get("proxy").str(),
             finnhub = config?.get("finnhub").str(),
+            trades = (o["trades"] as? JsonArray)?.mapNotNull { row ->
+                val r = row as? JsonArray ?: return@mapNotNull null
+                Trade(
+                    r.getOrNull(0).str()?.take(10) ?: return@mapNotNull null,
+                    r.getOrNull(1).str() ?: return@mapNotNull null,
+                    r.getOrNull(2).str() ?: "",
+                    r.getOrNull(3).num() ?: 0.0,
+                    r.getOrNull(4).num(),
+                )
+            },
         )
     }
 }

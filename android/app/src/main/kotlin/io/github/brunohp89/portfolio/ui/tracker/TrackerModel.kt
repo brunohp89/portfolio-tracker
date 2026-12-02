@@ -78,6 +78,7 @@ data class TrackerState(
     /** Price scale: 0 normal, 1 logarithmic, 2 percentage. */
     val scaleMode: Int = 0,
     val showFlows: Boolean = true,
+    val showTrades: Boolean = true,
     /** Drawing tool in use: null, "ruler", "marker", "level", "erase". */
     val tool: String? = null,
     val indicators: List<JsonObject> = emptyList(),
@@ -129,6 +130,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                 custom = store.getString("tracker.custom")?.split(',')?.filter { s -> s.isNotBlank() }?.toSet().orEmpty(),
                 scaleMode = store.getString("tracker.scale")?.toIntOrNull() ?: 0,
                 showFlows = store.getString("tracker.flows") != "false",
+                showTrades = store.getString("tracker.trades") != "false",
             )
         }
         val iv = _state.value.interval
@@ -257,6 +259,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
 
     fun setScale(mode: Int) { store.putString("tracker.scale", mode.toString()); _state.update { it.copy(scaleMode = mode) }; rebuildPayloadOnly(keepZoom = true) }
 
+    fun setShowTrades(on: Boolean) { store.putString("tracker.trades", on.toString()); _state.update { it.copy(showTrades = on) }; rebuildPayloadOnly(keepZoom = true) }
     fun setShowFlows(on: Boolean) { store.putString("tracker.flows", on.toString()); _state.update { it.copy(showFlows = on) }; rebuildPayloadOnly(keepZoom = true) }
 
     fun setTool(tool: String?) { _state.update { it.copy(tool = if (it.tool == tool) null else tool) } }
@@ -513,6 +516,14 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         return if (lo < lastBars.size) lo else -1
     }
 
+    /** Bar holding an event of the day [iso], or -1 when it falls before the history or after now (tracker.js computeFlowBars). */
+    private fun barOfDay(iso: String, sec: Long): Int {
+        val ts = runCatching { Buckets.localDay(iso) }.getOrNull() ?: return -1
+        val key = Buckets.start(ts, sec)
+        if (lastBars.isEmpty() || key < lastBars[0].t || ts > System.currentTimeMillis() / 1000) return -1
+        return barIndexAtOrAfter(key)
+    }
+
     private fun rebuildPayloadOnly(keepZoom: Boolean = false) {
         val s = _state.value
         val snap = s.snapshot ?: return
@@ -553,8 +564,21 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                 val flows = metrics(s)?.scopeFlows().orEmpty()
                 put("flows", buildJsonArray {
                     for (f in flows) {
-                        val i = barIndexAtOrAfter(Buckets.start(Buckets.localDay(f.date), s.interval.sec)).takeIf { it >= 0 } ?: continue
+                        val i = barOfDay(f.date, s.interval.sec).takeIf { it >= 0 } ?: continue
                         add(buildJsonObject { put("time", Buckets.chartTime(lastBars[i].t)); put("amount", f.amount) })
+                    }
+                })
+            }
+            // Trades of the view, on the bar of their day; the chart lists them in the legend.
+            if (s.showTrades) {
+                put("trades", buildJsonArray {
+                    for (t in metrics(s)?.scopeTrades().orEmpty()) {
+                        val i = barOfDay(t.date, s.interval.sec).takeIf { it >= 0 } ?: continue
+                        add(buildJsonObject {
+                            put("time", Buckets.chartTime(lastBars[i].t))
+                            put("kind", t.kind); put("sym", t.symbol); put("qty", t.qty)
+                            t.amount?.let { put("amount", it) }
+                        })
                     }
                 })
             }

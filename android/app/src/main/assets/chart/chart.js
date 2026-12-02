@@ -194,8 +194,11 @@ function render(p, keepZoom) {
   drawIndicators(p.indicators, p.scale || 0);
   // Markers (shared with the PWA through the Worker) and the view's deposits and withdrawals.
   const kfmt = (v) => (v >= 0 ? '+' : '−') + (Math.abs(v) >= 1000 ? (Math.abs(v) / 1000).toFixed(1).replace('.', ',') + 'k' : Math.round(Math.abs(v)));
+  tradesByTime = new Map();
+  for (const t of p.trades || []) { const g = tradesByTime.get(t.time) || []; g.push(t); tradesByTime.set(t.time, g); }
   const markers = (p.markers || []).map((m) => ({ time: m.time, position: 'aboveBar', color: '#E3B65E', shape: 'arrowDown', text: m.text || '' }))
     .concat((p.flows || []).map((f) => ({ time: f.time, position: 'belowBar', color: f.amount >= 0 ? theme.up : theme.down, shape: f.amount >= 0 ? 'arrowUp' : 'arrowDown', text: kfmt(f.amount) })))
+    .concat([...tradesByTime.keys()].map((t) => ({ time: t, position: 'belowBar', color: TRADE_COLOR, shape: 'circle', text: '' })))
     .sort((a, b) => a.time - b.time);
   if (!markersApi) markersApi = LWC.createSeriesMarkers(main, markers); else markersApi.setMarkers(markers);
   for (const l of priceLines) main.removePriceLine(l);
@@ -287,6 +290,12 @@ function fmtTime(t) {
   return intraday ? day + ' ' + d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) : day;
 }
 
+// Trades of the view by bar time (the PWA's "Operazioni"), listed in the legend of their bar.
+const TRADE_COLOR = '#f0b429';
+const TRADE_LABEL = { buy: 'acquisto', sell: 'vendita', reinvest: 'reinvestimento', out: 'trasferimento in uscita', sent: 'inviate dal wallet' };
+let tradesByTime = new Map();
+const fmtQty = (q) => Number(q).toLocaleString('it-IT', { maximumFractionDigits: Math.abs(q) < 1 ? 6 : 4 });
+
 function legend(time) {
   if (!bars.length) { $('legend').textContent = ''; return; }
   const b = time == null ? bars[bars.length - 1] : bars.find((x) => x.time === time) || bars[bars.length - 1];
@@ -298,6 +307,17 @@ function legend(time) {
   if (mainType === 'candle') add(`A ${usd(b.open)} M ${usd(b.high)} m ${usd(b.low)} C `);
   add(usd(b.close), null, true);
   if (chg != null) add('  ' + pct(chg) + ' nel periodo', chg >= 0 ? theme.up : theme.down);
+  const trades = time == null ? null : tradesByTime.get(b.time);
+  if (trades && trades.length) {
+    el.appendChild(document.createElement('br'));
+    add('Operazioni: ', theme.text);
+    trades.slice(0, 4).forEach((t, k) => {
+      if (k) add(' · ');
+      add(TRADE_LABEL[t.kind] || t.kind, TRADE_COLOR);
+      add(` ${t.sym} ${fmtQty(t.qty)}` + (t.amount ? ` (${usd(t.amount)})` : ''));
+    });
+    if (trades.length > 4) add(` e altre ${trades.length - 4}`, theme.text);
+  }
 }
 
 window.render = render;
