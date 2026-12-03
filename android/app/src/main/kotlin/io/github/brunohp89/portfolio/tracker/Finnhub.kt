@@ -80,8 +80,8 @@ class Finnhub(private val key: String) {
 
     private suspend fun stock(symbol: String): SymbolInfo = coroutineScope {
         val sym = URLEncoder.encode(symbol, "UTF-8")
-        val p = get("stock/profile2?symbol=$sym") as? JsonObject
-        val name = p?.get("name").s() ?: return@coroutineScope SymbolInfo() // ETF, fund or unknown: nothing
+        val p = get("stock/profile2?symbol=$sym") as? JsonObject ?: return@coroutineScope SymbolInfo()
+        val name = p["name"].s() ?: return@coroutineScope SymbolInfo() // ETF, fund or unknown: nothing
         val profile = CompanyProfile(name, p["country"].s(), p["exchange"].s(), p["finnhubIndustry"].s(), p["ipo"].s(), p["marketCapitalization"].d(), p["weburl"].s())
         val today = LocalDate.now(ZoneOffset.UTC)
         val metricsCall = async {
