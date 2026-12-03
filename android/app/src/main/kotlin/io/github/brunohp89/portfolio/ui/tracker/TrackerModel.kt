@@ -699,6 +699,20 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         _state.update { it.copy(chartPayload = AppJson.encodeToString(payload), chartVersion = it.chartVersion + 1) }
     }
 
+    /**
+     * Interest accrued on the view's CDs and not yet paid, as the brief counts it: a CD is quoted at
+     * par (price 100, quantity = face amount), so its value over the face is the accrued interest.
+     * The broker's own app shows the CDs at face, so its total is the view's value minus this.
+     * As of the snapshot's date; null when the view holds no CD with accrued interest.
+     */
+    fun cdAccrued(s: TrackerState = _state.value): Double? {
+        if (!s.includeStatic || s.scope == Scope.CRYPTO) return null
+        val sum = metrics(s)?.positions.orEmpty()
+            .filter { !it.isMarket && kotlin.math.abs(it.price - 100.0) < 1e-9 && it.qty > 0 && it.value > it.qty }
+            .sumOf { it.value - it.qty }
+        return sum.takeIf { it >= 0.005 }
+    }
+
     /** Patrimonio (portfolio at live prices + accounts), or null without account data. */
     fun netWorth(liquidityUsd: Double?): Double? = liquidityUsd?.let { l -> _live.value.kpis?.total?.plus(l) }
 

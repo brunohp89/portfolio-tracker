@@ -31,6 +31,10 @@ history, the expected shortfall's year of closes; the Worker calls (labels, indi
 snapshot) go in parallel. A snapshot that has not changed keeps the running prices and chart. The
 chart always opens on daily candles over the last 3 months (the PWA too).
 
+Broker view: under the value, the interest accrued on the CDs and not yet paid (value over face, CDs
+being quoted at par, as of the snapshot's date: the same figure as the brief's "accrued_cd") and the
+total the broker's own app shows, which carries the CDs at face.
+
 Not in the app (still in the PWA): importing a snapshot from a file and copying the Worker's code,
 which only make sense on a computer. Daily and weekly candles use daily bars for the whole history
 (the PWA splits the last year at local midnight with hourly bars), so a crypto daily candle can start

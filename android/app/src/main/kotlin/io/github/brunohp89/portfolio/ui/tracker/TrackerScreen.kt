@@ -217,6 +217,14 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                     (if (st.includeStatic && st.scope != Scope.CRYPTO) "" else ", senza CD e liquidità"))
                 Text(Fmt.money(k?.value, "USD"), style = MaterialTheme.typography.displayMedium)
                 if (eurRate != null && k != null) Text("≈ " + Fmt.money(k.value / eurRate, "EUR"), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Broker view: the CDs' accrued interest inside the value, and the total the broker's app shows (CDs at face).
+                val accrued = if (st.scope == Scope.BROKER) model.cdAccrued(st) else null
+                if (accrued != null && k != null) {
+                    Text(
+                        "Di cui interessi maturati sui CD: ${Fmt.money(accrued, "USD", 2)} (al ${snap.asof})\nNell'app ${st.brokerName}: ≈ ${Fmt.money(k.value - accrued, "USD", 2)}",
+                        style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChangePill(Fmt.signedMoney(k?.day) + " · " + Fmt.pct(k?.dayPct), k?.day)
                     EsText(k?.day, live)
