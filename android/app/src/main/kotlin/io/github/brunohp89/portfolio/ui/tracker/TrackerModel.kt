@@ -131,31 +131,6 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
     private var drawings: JsonElement? = null
     private var running = false
 
-    init {
-        _state.update {
-            it.copy(
-                scope = runCatching { Scope.valueOf(store.getString("tracker.scope") ?: "ALL") }.getOrDefault(Scope.ALL),
-                // The chart always opens on daily candles over the last 3 months; other choices last for the session.
-                interval = Interval.D1,
-                range = Interval.D1.defaultRange,
-                candles = true,
-                realValue = store.getString("tracker.real") == "true",
-                custom = store.getString("tracker.custom")?.split(',')?.filter { s -> s.isNotBlank() }?.toSet().orEmpty(),
-                scaleMode = store.getString("tracker.scale")?.toIntOrNull() ?: 0,
-                showFlows = store.getString("tracker.flows") != "false",
-                showTrades = store.getString("tracker.trades") != "false",
-                includeStatic = store.getString("tracker.static") != "false",
-                showReal = store.getString("tracker.realLine") != "false",
-                showContrib = store.getString("tracker.contribLine") != "false",
-            )
-        }
-        app.cache.get("labels")?.let { t -> runCatching { AppJson.decodeFromString<Labels>(t) }.getOrNull()?.let { l -> _state.update { it.copy(labels = l) } } }
-        app.cache.get("indicators")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["indicators"] }.getOrNull()?.let { setIndicatorsLocal(it) } }
-        app.cache.get("drawings")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["drawings"] }.getOrNull()?.let { drawings = it } }
-        // The cached snapshot and the last prices seen give the KPIs at once; nothing is fetched here:
-        // resume() (always called when the screen shows) starts the prices, then the chart, then the Worker.
-        app.cache.get("snapshot")?.let { t -> runCatching { SnapshotParser.parse(t) }.getOrNull()?.let { applySnapshot(it) } }
-    }
 
     private val brokerName get() = _state.value.labels.broker ?: "Broker"
     private val brokerKey get() = _state.value.labels.brokerKey ?: "broker"
@@ -729,4 +704,32 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
 
     @Suppress("unused")
     private fun today(): String = LocalDate.now(ZoneOffset.UTC).toString()
+
+    // Last in the class on purpose: Kotlin runs property initializers and init blocks in text order,
+    // and this one already reads state declared above (risk closes, bars, feed key).
+    init {
+        _state.update {
+            it.copy(
+                scope = runCatching { Scope.valueOf(store.getString("tracker.scope") ?: "ALL") }.getOrDefault(Scope.ALL),
+                // The chart always opens on daily candles over the last 3 months; other choices last for the session.
+                interval = Interval.D1,
+                range = Interval.D1.defaultRange,
+                candles = true,
+                realValue = store.getString("tracker.real") == "true",
+                custom = store.getString("tracker.custom")?.split(',')?.filter { s -> s.isNotBlank() }?.toSet().orEmpty(),
+                scaleMode = store.getString("tracker.scale")?.toIntOrNull() ?: 0,
+                showFlows = store.getString("tracker.flows") != "false",
+                showTrades = store.getString("tracker.trades") != "false",
+                includeStatic = store.getString("tracker.static") != "false",
+                showReal = store.getString("tracker.realLine") != "false",
+                showContrib = store.getString("tracker.contribLine") != "false",
+            )
+        }
+        app.cache.get("labels")?.let { t -> runCatching { AppJson.decodeFromString<Labels>(t) }.getOrNull()?.let { l -> _state.update { it.copy(labels = l) } } }
+        app.cache.get("indicators")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["indicators"] }.getOrNull()?.let { setIndicatorsLocal(it) } }
+        app.cache.get("drawings")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["drawings"] }.getOrNull()?.let { drawings = it } }
+        // The cached snapshot and the last prices seen give the KPIs at once; nothing is fetched here:
+        // resume() (always called when the screen shows) starts the prices, then the chart, then the Worker.
+        app.cache.get("snapshot")?.let { t -> runCatching { SnapshotParser.parse(t) }.getOrNull()?.let { applySnapshot(it) } }
+    }
 }
