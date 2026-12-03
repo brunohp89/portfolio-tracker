@@ -1,7 +1,13 @@
 package io.github.brunohp89.portfolio.ui.tracker
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +77,7 @@ fun SymbolDetail(model: TrackerModel, symbol: String, finnhubKey: String?, onBac
     val openPnl = value - p.cost
     val totalPnl = openPnl + closedPnl + div + int
     val trades = snap.trades.orEmpty().filter { it.symbol == symbol }.sortedBy { it.date }
+    val uri = LocalUriHandler.current
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -149,6 +156,57 @@ fun SymbolDetail(model: TrackerModel, symbol: String, finnhubKey: String?, onBac
                 } else Muted(if (d.loading) "Carico lo storico…" else "Storico non disponibile")
             }
         }
+        d.info?.profile?.let { pr ->
+            item {
+                Eyebrow("Società")
+                SurfaceCard(Modifier.fillMaxWidth()) {
+                    Line("Nome", pr.name)
+                    pr.industry?.let { Line("Settore", it) }
+                    listOfNotNull(pr.country, pr.exchange).takeIf { it.isNotEmpty() }?.let { Line("Paese · borsa", it.joinToString(" · ")) }
+                    pr.marketCapM?.let { Line("Capitalizzazione", capText(it)) }
+                    pr.ipo?.let { Line("Quotata dal", it) }
+                    pr.web?.let { url -> Line("Sito", url.removePrefix("https://").removePrefix("http://").trimEnd('/'), MaterialTheme.colorScheme.primary, onClick = { uri.openUri(url) }) }
+                }
+            }
+        }
+        d.info?.takeIf { it.profile != null }?.let { info ->
+            val m = info.metrics
+            item {
+                Eyebrow("Dati chiave")
+                SurfaceCard(Modifier.fillMaxWidth()) {
+                    m["peTTM"]?.let { Line("P/E (12 mesi)", Fmt.number(it, 1)) }
+                    m["epsTTM"]?.let { Line("EPS (12 mesi)", "$" + Fmt.number(it, 2)) }
+                    m["beta"]?.let { Line("Beta", Fmt.number(it, 2)) }
+                    m["dividendYieldIndicatedAnnual"]?.takeIf { it > 0 }?.let { Line("Rendimento da dividendo", Fmt.pct(it / 100, 2, signed = false)) }
+                    listOf("13WeekPriceReturnDaily" to "Rendimento 3 mesi", "26WeekPriceReturnDaily" to "Rendimento 6 mesi", "yearToDatePriceReturnDaily" to "Rendimento da inizio anno", "52WeekPriceReturnDaily" to "Rendimento 1 anno")
+                        .forEach { (k, label) -> m[k]?.let { Line(label, Fmt.pct(it / 100, 1), signColor(it)) } }
+                    info.earnings?.let { e ->
+                        val hour = when (e.hour) { "bmo" -> " (prima dell'apertura)"; "amc" -> " (dopo la chiusura)"; else -> "" }
+                        Line("Prossima trimestrale", e.date + hour)
+                        e.epsEstimate?.let { Line("EPS atteso", "$" + Fmt.number(it, 2)) }
+                        e.revenueEstimate?.let { Line("Ricavi attesi", capText(it / 1e6)) }
+                    }
+                    info.recommendation?.takeIf { it.total > 0 }?.let { r -> Analysts(r) }
+                    if (m.isEmpty() && info.earnings == null && info.recommendation == null) Muted("Nessun dato disponibile")
+                }
+            }
+        }
+        d.info?.news?.takeIf { it.isNotEmpty() }?.let { news ->
+            item {
+                Eyebrow(if (d.info?.generalNews == true) "Notizie crypto" else "Notizie")
+                SurfaceCard(Modifier.fillMaxWidth()) {
+                    news.forEachIndexed { i, n ->
+                        if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Column(Modifier.fillMaxWidth().clickable { uri.openUri(n.url) }.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(n.headline, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Muted(listOfNotNull(n.source, ago(n.time)).joinToString(" · "))
+                        }
+                    }
+                    Muted("Fonte: Finnhub. Tocca una notizia per aprirla.")
+                }
+            }
+        }
+        if (d.infoLoading) item { Muted("Carico società e notizie…") }
         if (trades.isNotEmpty()) item {
             Eyebrow("Operazioni (" + trades.size + ")")
             SurfaceCard(Modifier.fillMaxWidth()) {
@@ -163,9 +221,36 @@ fun SymbolDetail(model: TrackerModel, symbol: String, finnhubKey: String?, onBac
     }
 }
 
+/** Analysts' ratings of the last month as a stacked bar, strong buy to strong sell. */
 @Composable
-private fun Line(label: String, value: String, color: Color? = null, bold: Boolean = false) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+private fun Analysts(r: io.github.brunohp89.portfolio.tracker.Recommendation) {
+    val mk = io.github.brunohp89.portfolio.ui.theme.PortfolioThemeExtras.market
+    val parts = listOf(r.strongBuy to mk.up, r.buy to mk.up.copy(alpha = 0.6f), r.hold to MaterialTheme.colorScheme.outline, r.sell to mk.down.copy(alpha = 0.6f), r.strongSell to mk.down)
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Analisti (" + r.period.take(7) + ", " + r.total + ")", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp))) {
+            parts.filter { it.first > 0 }.forEach { (n, c) -> Box(Modifier.weight(n.toFloat()).fillMaxHeight().background(c)) }
+        }
+        Muted("Strong buy ${r.strongBuy} · Buy ${r.buy} · Hold ${r.hold} · Sell ${r.sell} · Strong sell ${r.strongSell}")
+    }
+}
+
+/** Millions of USD as billions ("mld") or millions ("mln"). */
+private fun capText(millions: Double): String = if (millions >= 1000) "$" + Fmt.number(millions / 1000, 1) + " mld" else "$" + Fmt.number(millions, 0) + " mln"
+
+private fun ago(t: Long): String? {
+    if (t <= 0) return null
+    val s = Instant.now().epochSecond - t
+    return when {
+        s < 3600 -> "${maxOf(1, s / 60)} min fa"
+        s < 86_400 -> "${s / 3600} h fa"
+        else -> "${s / 86_400} g fa"
+    }
+}
+
+@Composable
+private fun Line(label: String, value: String, color: Color? = null, bold: Boolean = false, onClick: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal, fontFeatureSettings = "tnum"), color = color ?: MaterialTheme.colorScheme.onSurface)
     }

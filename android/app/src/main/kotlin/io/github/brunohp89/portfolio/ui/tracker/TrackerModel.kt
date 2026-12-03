@@ -106,6 +106,9 @@ data class DetailState(
     val periodOpen: Double? = null,
     val high52: Double? = null,
     val low52: Double? = null,
+    /** Company, key metrics, analysts, earnings and news from Finnhub; null until loaded or when off. */
+    val info: io.github.brunohp89.portfolio.tracker.SymbolInfo? = null,
+    val infoLoading: Boolean = false,
 )
 
 /** KPIs and rows recomputed at every price tick. */
@@ -774,9 +777,28 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         detailBars = emptyList()
         _detail.value = DetailState(symbol = symbol)
         loadDetail()
+        loadInfo()
     }
 
-    fun closeDetail() { detailJob?.cancel(); detailBars = emptyList(); _detail.value = DetailState() }
+    private var finnhubClient: io.github.brunohp89.portfolio.tracker.Finnhub? = null
+    private var infoJob: Job? = null
+
+    /** Finnhub's page data for stocks (ETFs and funds get none) and crypto news; nothing with Finnhub off. */
+    private fun loadInfo() {
+        val p = detailPosition(_detail.value.symbol) ?: return
+        val key = finnhubKey()?.takeIf { store.settings.value.finnhubEnabled && it.isNotBlank() && !it.equals("off", true) } ?: return
+        if (p.kind != "equity" && p.kind != "crypto") return
+        val client = finnhubClient?.takeIf { finnhubClientKey == key } ?: io.github.brunohp89.portfolio.tracker.Finnhub(key).also { finnhubClient = it; finnhubClientKey = key }
+        infoJob?.cancel()
+        infoJob = scope.launch {
+            _detail.update { it.copy(infoLoading = true) }
+            val info = runCatching { client.info(p.symbol, p.kind == "crypto") }.getOrNull()
+            _detail.update { if (it.symbol == p.symbol) it.copy(info = info, infoLoading = false) else it }
+        }
+    }
+    private var finnhubClientKey: String? = null
+
+    fun closeDetail() { detailJob?.cancel(); infoJob?.cancel(); detailBars = emptyList(); _detail.value = DetailState() }
 
     fun setDetailInterval(iv: Interval) {
         _detail.update { it.copy(interval = iv, range = if (it.range in iv.ranges) it.range else iv.defaultRange) }

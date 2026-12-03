@@ -40,7 +40,12 @@ Position page (tap a position in the Tracker): the symbol's price chart (1h, 4h,
 candles or line; the shared indicators; the symbol's trades; the average cost as a dashed line), price
 and day change, change over the period, the position (quantity, value, average cost, cost, open P&L,
 today's P&L, closed P&L, dividends and interest, total P&L, weight, account, class), 52-week high and
-low with the distance from the high, and the trades (first purchase, latest 8).
+low with the distance from the high, and the trades (first purchase, latest 8). For stocks, from Finnhub's
+free plan with the snapshot's key (not with Finnhub off): company (industry, country and exchange,
+market cap, listing date, website), key metrics (P/E, EPS, beta, dividend yield, 3-month to 1-year
+returns), next earnings with estimates, analysts' ratings of the last month, and up to 10 news of
+the last week that name the ticker or the company. Crypto: Finnhub's crypto news in general. ETFs and
+mutual funds: none (no profile on the free plan). Cached in memory for 30 minutes.
 
 Broker view: under the value, the interest accrued on the CDs and not yet paid (value over face, CDs
 being quoted at par, as of the snapshot's date: the same figure as the brief's "accrued_cd") and the
