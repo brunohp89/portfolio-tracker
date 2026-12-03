@@ -24,6 +24,13 @@ Plaid Dashboard (API settings, "Allowed Android package names"): `io.github.brun
 for the signed release, `io.github.brunohp89.portfolio.debug` for debug builds. Without it Plaid
 refuses the link token and the app says so.
 
+Startup: the Tracker opens on the cached snapshot and the last prices of the previous session
+(source "ultimo noto" in the positions, with today's day references when saved the same day), then
+asks in this order: Yahoo quotes, Coinbase and Finnhub WebSockets and the day references, the chart's
+history, the expected shortfall's year of closes; the Worker calls (labels, indicators, drawings,
+snapshot) go in parallel. A snapshot that has not changed keeps the running prices and chart. The
+chart always opens on daily candles over the last 3 months (the PWA too).
+
 Not in the app (still in the PWA): importing a snapshot from a file and copying the Worker's code,
 which only make sense on a computer. Daily and weekly candles use daily bars for the whole history
 (the PWA splits the last year at local midnight with hourly bars), so a crypto daily candle can start

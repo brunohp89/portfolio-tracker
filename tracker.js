@@ -137,14 +137,10 @@ const SCOPE_LABEL = { all: 'Valore portafoglio', broker: 'Valore ' + BROKER, cry
 /* ------------------------------------------------------------------ state */
 let embedded = BOOT.snapshot; // latest snapshot from Drive, replaced by applyRemote()
 /*
- * Saved view preferences from before the current defaults: start once from the new defaults
- * (daily candles over the last 3 months), then keep whatever is chosen afterwards.
+ * The chart always opens on daily candles over the last 3 months (as the Android app); a different
+ * interval, period or chart type lasts until the page is closed.
  */
-const DEFAULTS_VERSION = 2;
-if (store.get('defaultsVersion', 1) < DEFAULTS_VERSION) {
-  store.set('interval', '1D'); store.set('range', '3M'); store.set('chartType', 'candle');
-  store.set('defaultsVersion', DEFAULTS_VERSION);
-}
+store.set('interval', '1D'); store.set('range', '3M'); store.set('chartType', 'candle');
 const state = {
   snap: pickSnapshot(),
   settings: Object.assign({ proxy: '', token: '', finnhub: '', pollSec: 30 }, store.get('settings', {})),
@@ -3221,8 +3217,8 @@ connectCoinbase();
 connectFinnhub();
 pollYahoo();
 loadDayRefs();
-loadRiskHistory();
-rebuild(true);
+// The risk figures need a year of daily closes per symbol: after the chart, so they do not queue ahead of it.
+rebuild(true).catch(() => {}).then(() => { if (!risk.wantUtc) loadRiskHistory(); });
 if (!proxyUrl('/') && !embeddedPreview) setTimeout(() => { if (!proxyUrl('/')) { const b = $('banner'); if (!b.classList.contains('show')) { b.innerHTML = 'Per i prezzi e lo storico di azioni, ETF e fondi configura il proxy Yahoo in <b>Impostazioni</b> (codice del Worker incluso). Le crypto sono già in tempo reale.'; b.classList.add('show'); } } }, 1500);
 
 /* ------------------------------------------------------------------ hooks for the loader */

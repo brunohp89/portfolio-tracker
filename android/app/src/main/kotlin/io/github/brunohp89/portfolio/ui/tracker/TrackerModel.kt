@@ -135,8 +135,10 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         _state.update {
             it.copy(
                 scope = runCatching { Scope.valueOf(store.getString("tracker.scope") ?: "ALL") }.getOrDefault(Scope.ALL),
-                interval = Interval.entries.firstOrNull { i -> i.key == store.getString("tracker.interval") } ?: Interval.D1,
-                candles = store.getString("tracker.candles") != "false",
+                // The chart always opens on daily candles over the last 3 months; other choices last for the session.
+                interval = Interval.D1,
+                range = Interval.D1.defaultRange,
+                candles = true,
                 realValue = store.getString("tracker.real") == "true",
                 custom = store.getString("tracker.custom")?.split(',')?.filter { s -> s.isNotBlank() }?.toSet().orEmpty(),
                 scaleMode = store.getString("tracker.scale")?.toIntOrNull() ?: 0,
@@ -147,43 +149,57 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                 showContrib = store.getString("tracker.contribLine") != "false",
             )
         }
-        val iv = _state.value.interval
-        val savedRange = store.getString("tracker.range")
-        _state.update { it.copy(range = if (savedRange != null && savedRange in iv.allRanges) savedRange else iv.defaultRange) }
         app.cache.get("labels")?.let { t -> runCatching { AppJson.decodeFromString<Labels>(t) }.getOrNull()?.let { l -> _state.update { it.copy(labels = l) } } }
-        app.cache.get("snapshot")?.let { t -> runCatching { SnapshotParser.parse(t) }.getOrNull()?.let { applySnapshot(it, fromCache = true) } }
         app.cache.get("indicators")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["indicators"] }.getOrNull()?.let { setIndicatorsLocal(it) } }
         app.cache.get("drawings")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["drawings"] }.getOrNull()?.let { drawings = it } }
-        refresh()
+        // The cached snapshot and the last prices seen give the KPIs at once; nothing is fetched here:
+        // resume() (always called when the screen shows) starts the prices, then the chart, then the Worker.
+        app.cache.get("snapshot")?.let { t -> runCatching { SnapshotParser.parse(t) }.getOrNull()?.let { applySnapshot(it) } }
     }
 
     private val brokerName get() = _state.value.labels.broker ?: "Broker"
     private val brokerKey get() = _state.value.labels.brokerKey ?: "broker"
 
+    private var refreshJob: Job? = null
+
+    /** Labels, indicators, drawings and the snapshot from the Worker, in parallel; one run at a time. */
     fun refresh() {
-        scope.launch {
+        if (refreshJob?.isActive == true) return
+        refreshJob = scope.launch {
             _state.update { it.copy(loading = true, error = null) }
             try {
-                val labels = runCatching { api.labels() }.getOrNull()
+                val hasSnap = _state.value.snapshot != null
+                val labelsCall = async { runCatching { api.labels() }.getOrNull() }
+                val indicatorsCall = async { runCatching { api.indicators() }.getOrNull() }
+                val drawingsCall = async { runCatching { api.drawings() }.getOrNull() }
+                val snapCall = async { api.snapshot(if (hasSnap) etag else null) }
+                val labels = labelsCall.await()
+                var labelsChanged = false
                 if (labels != null && labels != _state.value.labels) {
+                    labelsChanged = true
                     app.cache.put("labels", AppJson.encodeToString(labels))
                     _state.update { it.copy(labels = labels, brokerName = labels.broker ?: "Broker") }
                 }
-                runCatching { api.indicators() }.getOrNull()?.let { t ->
+                val indicatorsText = indicatorsCall.await()
+                val indicatorsChanged = indicatorsText != null && indicatorsText != app.cache.get("indicators")
+                indicatorsText?.let { t ->
                     app.cache.put("indicators", t); AppJson.parseToJsonElement(t).jsonObject["indicators"]?.let { setIndicatorsLocal(it) }
                 }
-                runCatching { api.drawings() }.getOrNull()?.let { t ->
-                    app.cache.put("drawings", t); drawings = AppJson.parseToJsonElement(t).jsonObject["drawings"]
+                val drawingsText = drawingsCall.await()
+                val drawingsChanged = drawingsText != null && drawingsText != app.cache.get("drawings")
+                drawingsText?.let { t -> app.cache.put("drawings", t); drawings = AppJson.parseToJsonElement(t).jsonObject["drawings"] }
+                val res = snapCall.await()
+                val snap = res?.let { (text, tag) ->
+                    SnapshotParser.parse(text).also {
+                        app.cache.put("snapshot", text)
+                        etag = tag; store.putString("tracker.etag", tag)
+                    }
                 }
-                val res = api.snapshot(if (_state.value.snapshot != null) etag else null)
-                if (res != null) {
-                    val (text, tag) = res
-                    val snap = SnapshotParser.parse(text)
-                    app.cache.put("snapshot", text)
-                    etag = tag; store.putString("tracker.etag", tag)
-                    applySnapshot(snap, fromCache = false)
-                } else if (labels != null) {
-                    _state.value.snapshot?.let { applySnapshot(it, fromCache = false) }
+                when {
+                    snap != null -> applySnapshot(snap)
+                    // Same snapshot (304): the prices and the chart already running stay as they are.
+                    labelsChanged -> { recompute(); rebuild() }
+                    (drawingsChanged || indicatorsChanged) && lastBars.isNotEmpty() -> rebuildPayloadOnly(keepZoom = true)
                 }
                 _state.update { it.copy(loading = false) }
             } catch (e: Exception) {
@@ -192,26 +208,47 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         }
     }
 
-    private fun applySnapshot(snap: Snapshot, fromCache: Boolean) {
-        val same = _state.value.snapshot?.let { it.asof == snap.asof && it.positions == snap.positions } == true
+    private var marketProxy: String? = null
+    private var feedKey: List<Any?>? = null
+
+    /**
+     * Shows [snap]. The price feed (and the market data cache) is replaced only when what it follows
+     * changed (positions, benchmark, proxy, Finnhub, polling), carrying over the prices it has; the
+     * chart and the risk figures are rebuilt only once the screen runs.
+     */
+    private fun applySnapshot(snap: Snapshot, force: Boolean = false) {
+        val prev = _state.value.snapshot
         _state.update { it.copy(snapshot = snap, brokerName = it.labels.broker ?: "Broker") }
-        if (same && !fromCache && running) { rebuild(); return }
         val cfg = store.settings.value
-        market = MarketData(cfg.proxyOverride.ifBlank { null } ?: snap.proxy)
-        feed.stop()
-        feed = PriceFeed(scope, market, cfg.pollSec)
-        if (running || !fromCache) startFeed()
-        rebuild()
-        loadRisk()
+        val proxy = cfg.proxyOverride.ifBlank { null } ?: snap.proxy
+        val finnhub = if (cfg.finnhubEnabled) cfg.finnhubKeyOverride.ifBlank { null } ?: snap.finnhub else null
+        val key = listOf(snap.positions, snap.benchmark?.weights?.keys?.toList(), proxy, finnhub, cfg.pollSec, cfg.timeZone)
+        if (force || key != feedKey) {
+            val saved = if (feedKey == null) app.cache.get("tracker.prices") else feed.exportPrices()
+            feedKey = key
+            if (force || proxy != marketProxy || prev == null) { market = MarketData(proxy); marketProxy = proxy }
+            feed.stop()
+            feed = PriceFeed(scope, market, cfg.pollSec)
+            saved?.let { feed.importPrices(it) }
+            if (running) startFeed()
+            riskCloses = emptyMap(); riskLoaded = false
+        }
+        recompute()
+        if (running) rebuild() else chartStale = true
     }
+
+    /** The chart (and the risk figures after it) wait for the screen: set when they must be built. */
+    private var chartStale = false
 
     // ---------- expected shortfall (daily closes over 420 days) ----------
 
     private var riskCloses: Map<String, Map<String, Double>> = emptyMap()
     private var riskJob: Job? = null
+    private var riskLoaded = false
 
     private fun loadRisk() {
         val snap = _state.value.snapshot ?: return
+        riskLoaded = true
         riskJob?.cancel()
         riskJob = scope.launch {
             _live.update { it.copy(esLoading = true) }
@@ -229,7 +266,6 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
 
     private fun startFeed() {
         val snap = _state.value.snapshot ?: return
-        running = true
         val cfg = store.settings.value
         val finnhub = if (cfg.finnhubEnabled) cfg.finnhubKeyOverride.ifBlank { null } ?: snap.finnhub else null
         feed.start(snap.positions, snap.benchmark?.weights?.keys?.toList().orEmpty(), finnhub)
@@ -243,12 +279,22 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         }
     }
 
+    /**
+     * The screen shows: live prices first (quotes, WebSockets, day references), then the chart's
+     * history, then the Worker. They share the proxy's few connections, so the order is what decides
+     * how soon the values are current.
+     */
     fun resume() {
-        if (!running) startFeed()
+        if (!running) {
+            running = true
+            startFeed()
+            if (chartStale || lastBars.isEmpty()) { chartStale = false; rebuild() }
+        }
         refresh()
     }
 
     fun pause() {
+        if (running) app.cache.put("tracker.prices", feed.exportPrices())
         running = false
         tickJob?.cancel()
         statusJob?.cancel()
@@ -367,16 +413,14 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
     fun clearDrawings() = drawingOp(buildJsonObject { put("op", "clear"); put("view", viewKey()) })
 
     fun setInterval(iv: Interval) {
-        store.putString("tracker.interval", iv.key)
         val range = if (_state.value.range in iv.allRanges) _state.value.range else iv.defaultRange
-        store.putString("tracker.range", range)
         _state.update { it.copy(interval = iv, range = range) }
         rebuild()
     }
 
-    fun setRange(r: String) { store.putString("tracker.range", r); _state.update { it.copy(range = r, chartVersion = it.chartVersion + 1) }; rebuildPayloadOnly() }
+    fun setRange(r: String) { _state.update { it.copy(range = r, chartVersion = it.chartVersion + 1) }; rebuildPayloadOnly() }
 
-    fun setCandles(on: Boolean) { store.putString("tracker.candles", on.toString()); _state.update { it.copy(candles = on) }; rebuildPayloadOnly() }
+    fun setCandles(on: Boolean) { _state.update { it.copy(candles = on) }; rebuildPayloadOnly() }
 
     private var pricesConfig: List<Any> = store.settings.value.let { listOf(it.timeZone, it.proxyOverride, it.finnhubKeyOverride, it.pollSec, it.finnhubEnabled) }
 
@@ -386,7 +430,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         val now = listOf(cfg.timeZone, cfg.proxyOverride, cfg.finnhubKeyOverride, cfg.pollSec, cfg.finnhubEnabled)
         if (now == pricesConfig) return
         pricesConfig = now
-        _state.value.snapshot?.let { applySnapshot(it, fromCache = false) }
+        _state.value.snapshot?.let { applySnapshot(it, force = true) }
     }
 
     /** Finnhub key for company logos: the one in Settings, else the snapshot's. */
@@ -553,6 +597,8 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
             rebuildPayloadOnly()
             _state.update { it.copy(chartLoading = false) }
             recompute()
+            // Expected shortfall needs another year of daily closes per symbol: after the chart, not before it.
+            if (!riskLoaded) loadRisk()
         }
     }
 
