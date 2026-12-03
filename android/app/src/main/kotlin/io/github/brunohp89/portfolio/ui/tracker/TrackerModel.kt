@@ -119,6 +119,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
     private val _live = MutableStateFlow(LiveView())
     val live: StateFlow<LiveView> = _live.asStateFlow()
 
+    private val dailyStore = io.github.brunohp89.portfolio.tracker.DailyStore(app.cache)
     private var market = MarketData(null)
     private var feed = PriceFeed(scope, market)
     private var etag: String? = store.getString("tracker.etag")
@@ -201,12 +202,14 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         if (force || key != feedKey) {
             val saved = if (feedKey == null) app.cache.get("tracker.prices") else feed.exportPrices()
             feedKey = key
-            if (force || proxy != marketProxy || prev == null) { market = MarketData(proxy); marketProxy = proxy }
+            if (force || proxy != marketProxy || prev == null) { market = MarketData(proxy, dailyStore); marketProxy = proxy }
             feed.stop()
             feed = PriceFeed(scope, market, cfg.pollSec)
             saved?.let { feed.importPrices(it) }
             if (running) startFeed()
             riskCloses = emptyMap(); riskLoaded = false
+            val held = snap.positions.filter { it.isMarket }.map { it.symbol }
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) { dailyStore.retain(held) }
         }
         recompute()
         if (running) rebuild() else chartStale = true
@@ -520,7 +523,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
             val bucket: (Long) -> Long = { t -> Buckets.start(t, iv.sec) }
             val market = m.positions.filter { it.isMarket }
             val staticValue = m.positions.filter { !it.isMarket && s.scope != Scope.CRYPTO && s.includeStatic }.sumOf { it.value }
-            var start = if (iv.intraday) maxOf(now - INTRADAY_MAX_DAYS * 86_400, minOf(now - INTRADAY_DAYS * 86_400, lastContribStart(snapshot) - 86_400)) else MAX_START
+            val start = if (iv.intraday) maxOf(now - INTRADAY_MAX_DAYS * 86_400, minOf(now - INTRADAY_DAYS * 86_400, lastContribStart(snapshot) - 86_400)) else MAX_START
             val real = if (s.realValue && !iv.intraday) m.realHistory() else null
             if (real != null) {
                 // Storico reale: daily closes from the brief, then the holdings at live prices after the last day.
@@ -544,30 +547,31 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                 lastBarsMeta = Buckets.localDay(real.first().first) to Buckets.localDay(real.first().first)
                 _state.update { it.copy(chartNote = if (missing.isNotEmpty()) "Senza prezzi recenti: " + missing.joinToString { p -> p.symbol } else null) }
             } else {
+                val from = start
+                // Daily and weekly candles: draw at once from the history kept on the phone, then again
+                // once the last days are downloaded (the live price makes today's candle meanwhile).
+                var drewCached = false
+                if (!iv.intraday) {
+                    val cached = market.map { p -> p to this@TrackerModel.market.storedDaily(p) }
+                    if (market.isNotEmpty() && cached.all { !it.second.isNullOrEmpty() }) {
+                        drawSeries(cached.map { (p, b) -> p to SymbolSeries(p.qty, b!!.filter { it.t >= from }) }.filter { it.second.bars.isNotEmpty() }, emptyList(), from, now, iv, staticValue, bucket, market)
+                        rebuildPayloadOnly()
+                        _state.update { it.copy(chartLoading = false) }
+                        recompute()
+                        drewCached = true
+                    }
+                }
                 val results = market.map { p ->
-                    async { p to runCatching { this@TrackerModel.market.bars(p, if (iv.intraday) "1h" else "1d", start, now) } }
+                    async { p to runCatching { this@TrackerModel.market.bars(p, if (iv.intraday) "1h" else "1d", from, now) } }
                 }.awaitAll()
                 val ok = results.filter { it.second.getOrNull()?.isNotEmpty() == true }.map { (p, r) -> p to SymbolSeries(p.qty, r.getOrThrow()) }
                 val missing = results.filter { it.second.getOrNull().isNullOrEmpty() }.map { it.first }
-                ok.forEach { (p, ser) -> ser.bars.lastOrNull()?.let { feed.noteBars(p.symbol, it.t, it.c) } }
-                if (iv.intraday) ok.forEach { (p, ser) -> feed.refsFromBars(p.symbol, ser.bars) }
-                val constant = staticValue + missing.sumOf { it.qty * feed.priceOf(it) }
-                val allFrom = ok.maxOfOrNull { it.second.bars.first().t } ?: start
-                if (!iv.intraday) start = maxOf(start, minOf(allFrom, now - RANGE_DAYS.getValue("5Y") * 86_400))
-                aggSeries = ok; aggConstant = constant
-                var bars = aggregate(ok.map { it.second }, constant, start, bucket)
-                if (bars.isEmpty()) {
-                    val v = constant + ok.sumOf { (p, ser) -> ser.qty * feed.priceOf(p) }
-                    bars = listOf(Bar(bucket(now), v, v, v, v))
-                }
-                lastBars = bars
-                lastBarsMeta = start to (if (iv.intraday) start else allFrom)
-                val note = when {
-                    !this@TrackerModel.market.hasProxy && market.any { it.kind != "crypto" } -> "Proxy Yahoo non configurato nello snapshot: storico azioni non disponibile"
-                    missing.isNotEmpty() -> "Senza storico (valore costante): " + missing.joinToString { it.symbol }
-                    else -> null
-                }
-                _state.update { it.copy(chartNote = note) }
+                drawSeries(ok, missing, from, now, iv, staticValue, bucket, market)
+                rebuildPayloadOnly(keepZoom = drewCached)
+                _state.update { it.copy(chartLoading = false) }
+                recompute()
+                if (!riskLoaded) loadRisk()
+                return@launch
             }
             rebuildPayloadOnly()
             _state.update { it.copy(chartLoading = false) }
@@ -575,6 +579,33 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
             // Expected shortfall needs another year of daily closes per symbol: after the chart, not before it.
             if (!riskLoaded) loadRisk()
         }
+    }
+
+    /** Chart bars of the view from the series of its symbols (constant value for those without one). */
+    private fun drawSeries(
+        ok: List<Pair<Position, SymbolSeries>>, missing: List<Position>, from: Long, now: Long, iv: Interval,
+        staticValue: Double, bucket: (Long) -> Long, market: List<Position>,
+    ) {
+        var start = from
+        ok.forEach { (p, ser) -> ser.bars.lastOrNull()?.let { feed.noteBars(p.symbol, it.t, it.c) } }
+        if (iv.intraday) ok.forEach { (p, ser) -> feed.refsFromBars(p.symbol, ser.bars) }
+        val constant = staticValue + missing.sumOf { it.qty * feed.priceOf(it) }
+        val allFrom = ok.maxOfOrNull { it.second.bars.first().t } ?: start
+        if (!iv.intraday) start = maxOf(start, minOf(allFrom, now - RANGE_DAYS.getValue("5Y") * 86_400))
+        aggSeries = ok; aggConstant = constant
+        var bars = aggregate(ok.map { it.second }, constant, start, bucket)
+        if (bars.isEmpty()) {
+            val v = constant + ok.sumOf { (p, ser) -> ser.qty * feed.priceOf(p) }
+            bars = listOf(Bar(bucket(now), v, v, v, v))
+        }
+        lastBars = bars
+        lastBarsMeta = start to (if (iv.intraday) start else allFrom)
+        val note = when {
+            !this.market.hasProxy && market.any { it.kind != "crypto" } -> "Proxy Yahoo non configurato nello snapshot: storico azioni non disponibile"
+            missing.isNotEmpty() -> "Senza storico (valore costante): " + missing.joinToString { it.symbol }
+            else -> null
+        }
+        _state.update { it.copy(chartNote = note) }
     }
 
     /** Range start of the zoom (UTC seconds) for the current interval and period. */

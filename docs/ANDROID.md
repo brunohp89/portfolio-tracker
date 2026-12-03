@@ -29,7 +29,12 @@ Startup: the Tracker opens on the cached snapshot and the last prices of the pre
 asks in this order: Yahoo quotes, Coinbase and Finnhub WebSockets and the day references, the chart's
 history, the expected shortfall's year of closes; the Worker calls (labels, indicators, drawings,
 snapshot) go in parallel. A snapshot that has not changed keeps the running prices and chart. The
-chart always opens on daily candles over the last 3 months (the PWA too).
+chart always opens on daily candles over the last 3 months (the PWA too). Daily and weekly candles: each
+symbol's daily history since 2015 is kept on the phone (encrypted cache, gzipped, file names hashed,
+a few MB in all; complete days only, older than 2 days), so the chart is drawn at once from it and
+again after downloading only the last week; if that week disagrees with the kept days (a split) the
+whole history is downloaded again. Symbols no longer held are dropped. Hourly candles are downloaded
+as before.
 
 Broker view: under the value, the interest accrued on the CDs and not yet paid (value over face, CDs
 being quoted at par, as of the snapshot's date: the same figure as the brief's "accrued_cd") and the

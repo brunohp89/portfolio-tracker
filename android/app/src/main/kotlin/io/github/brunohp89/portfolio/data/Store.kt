@@ -141,4 +141,9 @@ class Cache(context: Context) {
     fun clear() {
         dir.listFiles()?.forEach { it.delete() }
     }
+
+    /** Names of the cached entries that start with [prefix]. */
+    fun names(prefix: String): List<String> = dir.listFiles().orEmpty().map { it.name.removeSuffix(".bin") }.filter { it.startsWith(prefix) }
+
+    fun remove(name: String) { File(dir, "$name.bin").delete() }
 }
