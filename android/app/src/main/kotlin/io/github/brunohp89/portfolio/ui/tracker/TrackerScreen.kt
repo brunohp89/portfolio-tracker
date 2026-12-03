@@ -122,6 +122,7 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
     var editIndicators by remember { mutableStateOf(false) }
     var pendingTap by remember { mutableStateOf<ChartTap?>(null) }
     var sort by rememberSaveable { mutableStateOf("day") }
+    var detail by rememberSaveable { mutableStateOf<String?>(null) }
     var nyseOpen by remember { mutableStateOf(Nyse.isOpen()) }
     var nowText by remember { mutableStateOf("") }
     val finnhubOn = androidx.compose.ui.platform.LocalContext.current.let { (it.applicationContext as io.github.brunohp89.portfolio.PortfolioApplication).store.settings.value.finnhubEnabled }
@@ -134,6 +135,11 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
             nowText = fmt.format(now) + " " + now.zone.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ITALY)
             delay(1_000)
         }
+    }
+    // A position's own page, opened by tapping its row.
+    detail?.let { sym ->
+        SymbolDetail(model, sym, model.finnhubKey(), onBack = { model.closeDetail(); detail = null })
+        return
     }
     val snap = st.snapshot
     val k = live.kpis
@@ -335,7 +341,7 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
         items(rows) { r ->
             Column {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth().clickable(enabled = r.p.isMarket) { detail = r.p.symbol }.heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SymbolIcon(r.p, fhKey)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

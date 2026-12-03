@@ -92,6 +92,22 @@ data class TrackerState(
     val editNote: String? = null,
 )
 
+/** Detail page of one symbol: its own price chart (interval, period, candles or line). */
+data class DetailState(
+    val symbol: String? = null,
+    val interval: Interval = Interval.D1,
+    val range: String = "3M",
+    val candles: Boolean = true,
+    val loading: Boolean = false,
+    val note: String? = null,
+    val payload: String? = null,
+    val version: Int = 0,
+    /** Open of the first bar of the period shown, for the period's change. */
+    val periodOpen: Double? = null,
+    val high52: Double? = null,
+    val low52: Double? = null,
+)
+
 /** KPIs and rows recomputed at every price tick. */
 data class LiveView(
     val kpis: Metrics.Kpis? = null,
@@ -742,6 +758,105 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
             .filter { !it.isMarket && kotlin.math.abs(it.price - 100.0) < 1e-9 && it.qty > 0 && it.value > it.qty }
             .sumOf { it.value - it.qty }
         return sum.takeIf { it >= 0.005 }
+    }
+
+    // ---------- one symbol: price chart of the detail page ----------
+
+    private val _detail = MutableStateFlow(DetailState())
+    val detail: StateFlow<DetailState> = _detail.asStateFlow()
+    private var detailBars: List<Bar> = emptyList()
+    private var detailJob: Job? = null
+
+    private fun detailPosition(symbol: String?): Position? = _state.value.snapshot?.positions?.firstOrNull { it.symbol == symbol && it.isMarket }
+
+    fun openDetail(symbol: String) {
+        if (_detail.value.symbol == symbol) return
+        detailBars = emptyList()
+        _detail.value = DetailState(symbol = symbol)
+        loadDetail()
+    }
+
+    fun closeDetail() { detailJob?.cancel(); detailBars = emptyList(); _detail.value = DetailState() }
+
+    fun setDetailInterval(iv: Interval) {
+        _detail.update { it.copy(interval = iv, range = if (it.range in iv.ranges) it.range else iv.defaultRange) }
+        loadDetail()
+    }
+
+    fun setDetailRange(r: String) { _detail.update { it.copy(range = r) }; detailPayload() }
+
+    fun setDetailCandles(on: Boolean) { _detail.update { it.copy(candles = on) }; detailPayload() }
+
+    private fun loadDetail() {
+        val p = detailPosition(_detail.value.symbol) ?: return
+        detailJob?.cancel()
+        detailJob = scope.launch {
+            _detail.update { it.copy(loading = true, note = null) }
+            val iv = _detail.value.interval
+            val now = Instant.now().epochSecond
+            try {
+                // Daily history comes from the phone's copy (see MarketData.dailyHistory); hourly from Yahoo.
+                val raw = if (iv.intraday) market.bars(p, "1h", now - INTRADAY_DAYS * 86_400, now) else market.bars(p, "1d", MAX_START, now)
+                detailBars = resample(raw, { t -> Buckets.start(t, iv.sec) })
+                raw.lastOrNull()?.let { feed.noteBars(p.symbol, it.t, it.c) }
+                val year = detailBars.filter { it.t >= now - 365 * 86_400 }
+                _detail.update {
+                    it.copy(
+                        high52 = year.maxOfOrNull { b -> b.h }, low52 = year.minOfOrNull { b -> b.l },
+                        note = if (raw.isEmpty()) "Storico non disponibile" else null,
+                    )
+                }
+                detailPayload()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _detail.update { it.copy(note = "Storico non disponibile: " + e.userMessage()) }
+            } finally {
+                _detail.update { it.copy(loading = false) }
+            }
+        }
+    }
+
+    private fun detailPayload() {
+        val d = _detail.value
+        val p = detailPosition(d.symbol) ?: return
+        val bars = detailBars
+        if (bars.isEmpty()) { _detail.update { it.copy(payload = null, version = it.version + 1, periodOpen = null) }; return }
+        val sec = d.interval.sec
+        val now = Instant.now().epochSecond
+        val fromT = RANGE_DAYS[d.range]?.let { Buckets.start(now - it * 86_400, sec) }
+        fun indexAtOrAfter(t: Long): Int { val i = bars.indexOfFirst { it.t >= t }; return i }
+        val first = fromT?.let { indexAtOrAfter(it).takeIf { i -> i >= 0 } } ?: 0
+        val payload = buildJsonObject {
+            put("type", if (d.candles) "candle" else "line")
+            put("scale", 0)
+            put("keepZoom", false)
+            put("interval", d.interval.key)
+            put("view", "sym:" + p.symbol)
+            if (fromT != null) put("from", Buckets.chartTime(fromT))
+            put("bars", buildJsonArray {
+                for (b in bars) add(buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(Buckets.chartTime(b.t))); add(kotlinx.serialization.json.JsonPrimitive(b.o)); add(kotlinx.serialization.json.JsonPrimitive(b.h)); add(kotlinx.serialization.json.JsonPrimitive(b.l)); add(kotlinx.serialization.json.JsonPrimitive(b.c)) })
+            })
+            put("indicators", indicators)
+            // The symbol's trades, on the bar of their day.
+            put("trades", buildJsonArray {
+                for (t in _state.value.snapshot?.trades.orEmpty().filter { it.symbol == p.symbol }) {
+                    val day = runCatching { Buckets.localDay(t.date) }.getOrNull() ?: continue
+                    val i = indexAtOrAfter(Buckets.start(day, sec)).takeIf { it >= 0 } ?: continue
+                    add(buildJsonObject {
+                        put("time", Buckets.chartTime(bars[i].t))
+                        put("kind", t.kind); put("sym", t.symbol); put("qty", t.qty)
+                        t.amount?.let { put("amount", it) }
+                    })
+                }
+            })
+            // Average cost of the position: above it the position is in profit.
+            if (p.qty > 0 && p.cost > 0) {
+                put("lines", buildJsonArray {
+                    add(lineJson("prezzo medio", "#f0b429", true, sortedMapOf(Buckets.chartTime(bars.first().t) to p.cost / p.qty, Buckets.chartTime(bars.last().t) to p.cost / p.qty)))
+                })
+            }
+        }
+        _detail.update { it.copy(payload = AppJson.encodeToString(payload), version = it.version + 1, periodOpen = bars[first].o) }
     }
 
     /** Patrimonio (portfolio at live prices + accounts), or null without account data. */

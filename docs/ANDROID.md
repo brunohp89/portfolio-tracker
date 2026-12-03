@@ -36,6 +36,12 @@ again after downloading only the last week; if that week disagrees with the kept
 whole history is downloaded again. Symbols no longer held are dropped. Hourly candles are downloaded
 as before.
 
+Position page (tap a position in the Tracker): the symbol's price chart (1h, 4h, 1G, 1S; periods;
+candles or line; the shared indicators; the symbol's trades; the average cost as a dashed line), price
+and day change, change over the period, the position (quantity, value, average cost, cost, open P&L,
+today's P&L, closed P&L, dividends and interest, total P&L, weight, account, class), 52-week high and
+low with the distance from the high, and the trades (first purchase, latest 8).
+
 Broker view: under the value, the interest accrued on the CDs and not yet paid (value over face, CDs
 being quoted at par, as of the snapshot's date: the same figure as the brief's "accrued_cd") and the
 total the broker's own app shows, which carries the CDs at face.
