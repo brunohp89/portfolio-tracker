@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -122,14 +123,31 @@ fun SymbolIcon(p: Position, finnhubKey: String?, size: Dp = 32.dp) {
     if (wantsLogo) LaunchedEffect(p.symbol, finnhubKey) { if (logo == null) logo = SymbolLogos.load(context, p.symbol, finnhubKey) }
     val l = logo
     when {
-        l != null -> Box(Modifier.size(size).clip(CircleShape).background(Color.White), contentAlignment = Alignment.Center) {
-            Image(l, contentDescription = p.symbol, contentScale = ContentScale.Fit, modifier = Modifier.size(size).padding(size * 0.12f))
+        l != null -> {
+            // A square logo with its own colored background (NVIDIA, American Express) fills the circle;
+            // a transparent or white one keeps the white disc it needs on the dark theme.
+            val bleed = remember(l) { fullBleed(l) }
+            if (bleed) Image(l, contentDescription = p.symbol, contentScale = ContentScale.Crop, modifier = Modifier.size(size).clip(CircleShape))
+            else Box(Modifier.size(size).clip(CircleShape).background(Color.White), contentAlignment = Alignment.Center) {
+                Image(l, contentDescription = p.symbol, contentScale = ContentScale.Fit, modifier = Modifier.size(size).padding(size * 0.12f))
+            }
         }
         p.kind == "crypto" && p.symbol == "BTC" -> BitcoinIcon(size)
         p.kind == "crypto" && p.symbol == "ETH" -> EtherIcon(size)
         else -> GenericIcon(p, size)
     }
 }
+
+/** True when the logo's four corners are opaque and not white: a square logo on its own background. */
+private fun fullBleed(img: ImageBitmap): Boolean = runCatching {
+    val b = img.asAndroidBitmap()
+    val w = b.width - 1; val h = b.height - 1
+    listOf(0 to 0, w to 0, 0 to h, w to h).all { (x, y) ->
+        val c = b.getPixel(x, y)
+        android.graphics.Color.alpha(c) > 250 &&
+            minOf(android.graphics.Color.red(c), android.graphics.Color.green(c), android.graphics.Color.blue(c)) < 235
+    }
+}.getOrDefault(false)
 
 private fun isEtf(p: Position) = p.name.contains("ETF", ignoreCase = true) || p.name.contains("iShares") || p.name.startsWith("SPDR") ||
     p.cls.startsWith("Fondi") || p.cls == "Oro"
