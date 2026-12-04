@@ -582,7 +582,7 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
                 list.take(4).forEachIndexed { j, t ->
                     if (j > 0) append(" · ")
                     withStyle(SpanStyle(color = TRADE_COLOR)) { append(TRADE_LABEL[t.kind] ?: t.kind) }
-                    append(" ${t.sym} ${Fmt.qty(t.qty)}" + (t.amount?.let { " (${usd(it)})" } ?: ""))
+                    append(" ${t.sym}" + (if (t.qty != 0.0) " ${Fmt.qty(t.qty)}" else "") + (t.amount?.let { " (${usd(it)})" } ?: ""))
                 }
                 if (list.size > 4) append(" e altre ${list.size - 4}")
             }

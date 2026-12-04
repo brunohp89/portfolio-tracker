@@ -861,7 +861,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
             put("indicators", indicators)
             // The symbol's trades, on the bar of their day.
             put("trades", buildJsonArray {
-                for (t in _state.value.snapshot?.trades.orEmpty().filter { it.symbol == p.symbol }) {
+                for (t in _state.value.snapshot?.movesOf(p.symbol).orEmpty()) {
                     val day = runCatching { Buckets.localDay(t.date) }.getOrNull() ?: continue
                     val i = indexAtOrAfter(Buckets.start(day, sec)).takeIf { it >= 0 } ?: continue
                     add(buildJsonObject {

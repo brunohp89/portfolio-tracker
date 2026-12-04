@@ -76,7 +76,7 @@ fun SymbolDetail(model: TrackerModel, symbol: String, finnhubKey: String?, onBac
     val (div, int) = snap.incomeBySymbol[symbol] ?: (0.0 to 0.0)
     val openPnl = value - p.cost
     val totalPnl = openPnl + closedPnl + div + int
-    val trades = snap.trades.orEmpty().filter { it.symbol == symbol }.sortedBy { it.date }
+    val trades = snap.movesOf(symbol)
     val uri = LocalUriHandler.current
 
     LazyColumn(
@@ -213,7 +213,7 @@ fun SymbolDetail(model: TrackerModel, symbol: String, finnhubKey: String?, onBac
                 trades.firstOrNull { it.kind == "buy" }?.let { Line("Primo acquisto", it.date.take(10)) }
                 for ((i, t) in trades.asReversed().take(8).withIndex()) {
                     if (i > 0 || trades.any { it.kind == "buy" }) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Line(t.date.take(10) + " · " + (TRADE_LABEL[t.kind] ?: t.kind), Fmt.qty(t.qty) + (t.amount?.let { " · " + Fmt.money(kotlin.math.abs(it), "USD", 2) } ?: ""))
+                    Line(t.date.take(10) + " · " + (TRADE_LABEL[t.kind] ?: t.kind), listOfNotNull(t.qty.takeIf { it != 0.0 }?.let { Fmt.qty(it) }, t.amount?.let { Fmt.money(kotlin.math.abs(it), "USD", 2) }).joinToString(" · "))
                 }
                 if (trades.size > 8) Muted("Le " + (trades.size - 8) + " più vecchie sul grafico (periodo Max)")
             }
