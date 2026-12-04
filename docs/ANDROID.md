@@ -44,7 +44,9 @@ low with the distance from the high, and the trades (first purchase, latest 8). 
 free plan with the snapshot's key (not with Finnhub off): company (industry, country and exchange,
 market cap, listing date, website), key metrics (P/E, EPS, beta, dividend yield, 3-month to 1-year
 returns), next earnings with estimates, analysts' ratings of the last month, and up to 10 news of
-the last week that name the ticker or the company. Crypto: Finnhub's crypto news in general. ETFs and
+the last week that name the ticker or the company. Crypto: Finnhub's crypto news in general. The snapshot has no crypto trades: BTC and ETH show
+their crypto flows as purchases, with the coin quantity from the flows' 4th field (written by the
+brief plugin since 0.14.1, `build_tracker.py`; older snapshots show the amount only). ETFs and
 mutual funds: none (no profile on the free plan). Cached in memory for 30 minutes.
 
 Broker view: under the value, the interest accrued on the CDs and not yet paid (value over face, CDs

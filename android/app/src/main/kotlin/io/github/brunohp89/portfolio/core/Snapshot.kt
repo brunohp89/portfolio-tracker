@@ -38,7 +38,8 @@ data class Snapshot(
     val trades: List<Trade>? = null,
     /**
      * Crypto purchases and withdrawals from the crypto flows ([date, symbol, USD amount]): the snapshot
-     * has no crypto trades, so these are the only movements of BTC and ETH. Quantity unknown (0).
+     * has no crypto trades, so these are the only movements of BTC and ETH. Quantity from the optional
+     * 4th field ([date, symbol, amount, quantity], brief plugin 0.14.1), else 0 (unknown).
      */
     val cryptoMoves: List<Trade> = emptyList(),
 ) {
@@ -170,7 +171,9 @@ object SnapshotParser {
                 val r = row as? JsonArray ?: return@mapNotNull null
                 if (r.size < 3) return@mapNotNull null
                 val amount = r[2].num()?.takeIf { it != 0.0 } ?: return@mapNotNull null
-                Trade(r[0].str()?.take(10) ?: return@mapNotNull null, r[1].str() ?: return@mapNotNull null, if (amount > 0) "buy" else "out", 0.0, kotlin.math.abs(amount))
+                // The 4th field, the coin quantity, is written by the brief since plugin 0.14.1.
+                val qty = r.getOrNull(3).num()?.let { kotlin.math.abs(it) } ?: 0.0
+                Trade(r[0].str()?.take(10) ?: return@mapNotNull null, r[1].str() ?: return@mapNotNull null, if (amount > 0) "buy" else "out", qty, kotlin.math.abs(amount))
             },
             trades = (o["trades"] as? JsonArray)?.mapNotNull { row ->
                 val r = row as? JsonArray ?: return@mapNotNull null
