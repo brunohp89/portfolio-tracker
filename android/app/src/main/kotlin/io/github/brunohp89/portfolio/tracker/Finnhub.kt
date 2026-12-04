@@ -43,6 +43,8 @@ data class SymbolInfo(
     val news: List<NewsItem> = emptyList(),
     /** True when the news are crypto news in general, not about the symbol. */
     val generalNews: Boolean = false,
+    /** Why the page has nothing from Finnhub (error, Finnhub off), shown instead of the sections. */
+    val error: String? = null,
 )
 
 /**
@@ -72,11 +74,13 @@ class Finnhub(private val key: String) {
         val now = System.currentTimeMillis()
         cache[k]?.let { (at, v) -> if (now - at < 30 * 60_000) return v }
         val v = if (crypto) SymbolInfo(news = cryptoNews(), generalNews = true) else stock(symbol)
-        cache[k] = now to v
+        // Only a full answer is kept: after a failure or an empty list the next opening asks again.
+        if (v.news.isNotEmpty() || (!crypto && v.profile == null)) cache[k] = now to v
         return v
     }
 
-    private suspend fun cryptoNews(): List<NewsItem> = runCatching { news(get("news?category=crypto")) }.getOrDefault(emptyList()).take(10)
+    /** Throws on a failed request, so the page can say why instead of showing nothing. */
+    private suspend fun cryptoNews(): List<NewsItem> = news(get("news?category=crypto")).take(10)
 
     private suspend fun stock(symbol: String): SymbolInfo = coroutineScope {
         val sym = URLEncoder.encode(symbol, "UTF-8")

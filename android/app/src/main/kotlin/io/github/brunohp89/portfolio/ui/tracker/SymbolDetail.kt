@@ -207,6 +207,17 @@ fun SymbolDetail(model: TrackerModel, symbol: String, finnhubKey: String?, onBac
             }
         }
         if (d.infoLoading) item { Muted("Carico società e notizie…") }
+        else if (p.kind == "crypto" || p.kind == "equity") {
+            val info = d.info
+            val err = info?.error
+            val emptyCrypto = p.kind == "crypto" && info != null && err == null && info.news.isEmpty()
+            if (err != null || emptyCrypto) item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Muted(if (err != null) "Notizie non disponibili: $err" else "Nessuna notizia crypto al momento", Modifier.weight(1f))
+                    TextButton(onClick = model::retryInfo) { Text("Riprova") }
+                }
+            }
+        }
         if (trades.isNotEmpty()) item {
             Eyebrow("Operazioni (" + trades.size + ")")
             SurfaceCard(Modifier.fillMaxWidth()) {

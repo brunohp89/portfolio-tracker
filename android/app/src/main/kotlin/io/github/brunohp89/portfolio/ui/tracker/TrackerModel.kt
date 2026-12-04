@@ -786,17 +786,29 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
     /** Finnhub's page data for stocks (ETFs and funds get none) and crypto news; nothing with Finnhub off. */
     private fun loadInfo() {
         val p = detailPosition(_detail.value.symbol) ?: return
-        val key = finnhubKey()?.takeIf { store.settings.value.finnhubEnabled && it.isNotBlank() && !it.equals("off", true) } ?: return
         if (p.kind != "equity" && p.kind != "crypto") return
+        val key = finnhubKey()?.takeIf { store.settings.value.finnhubEnabled && it.isNotBlank() && !it.equals("off", true) }
+        if (key == null) {
+            _detail.update { it.copy(info = io.github.brunohp89.portfolio.tracker.SymbolInfo(error = "Finnhub è disattivato nelle Impostazioni o manca la chiave")) }
+            return
+        }
         val client = finnhubClient?.takeIf { finnhubClientKey == key } ?: io.github.brunohp89.portfolio.tracker.Finnhub(key).also { finnhubClient = it; finnhubClientKey = key }
         infoJob?.cancel()
         infoJob = scope.launch {
             _detail.update { it.copy(infoLoading = true) }
-            val info = runCatching { client.info(p.symbol, p.kind == "crypto") }.getOrNull()
+            val info = try {
+                client.info(p.symbol, p.kind == "crypto")
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                io.github.brunohp89.portfolio.tracker.SymbolInfo(error = e.userMessage())
+            }
             _detail.update { if (it.symbol == p.symbol) it.copy(info = info, infoLoading = false) else it }
         }
     }
     private var finnhubClientKey: String? = null
+
+    /** Asks Finnhub again for the page's company data and news. */
+    fun retryInfo() = loadInfo()
 
     fun closeDetail() { detailJob?.cancel(); infoJob?.cancel(); detailBars = emptyList(); _detail.value = DetailState() }
 
