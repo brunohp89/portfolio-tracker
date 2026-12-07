@@ -1,6 +1,7 @@
 package io.github.brunohp89.portfolio.tracker
 
 import io.github.brunohp89.portfolio.core.Bar
+import io.github.brunohp89.portfolio.core.Buckets
 import io.github.brunohp89.portfolio.core.Nyse
 import io.github.brunohp89.portfolio.core.Position
 import io.github.brunohp89.portfolio.data.Http
@@ -125,7 +126,7 @@ class MarketData(private val proxyBase: String?, private val disk: DailyStore? =
 
     /** Daily history kept on the phone, or null when there is none (no network). */
     suspend fun storedDaily(p: Position): List<Bar>? =
-        history[p.symbol]?.second ?: disk?.let { d -> withContext(Dispatchers.IO) { d.load(p.symbol) } }?.takeIf { it.isNotEmpty() }
+        history[p.symbol]?.second ?: disk?.let { d -> withContext(Dispatchers.IO) { d.load(storeKey(p)) } }?.takeIf { it.isNotEmpty() }
 
     /**
      * The whole daily history of [p] since 2015 (the chart's indicators need all of it): the days kept
@@ -137,7 +138,7 @@ class MarketData(private val proxyBase: String?, private val disk: DailyStore? =
         val nowMs = System.currentTimeMillis()
         history[p.symbol]?.let { (at, bars) -> if (nowMs - at < 5 * 60_000) return@withLock bars }
         val d = disk!!
-        val stored = history[p.symbol]?.second ?: withContext(Dispatchers.IO) { d.load(p.symbol) }.orEmpty()
+        val stored = history[p.symbol]?.second ?: withContext(Dispatchers.IO) { d.load(storeKey(p)) }.orEmpty()
         var rewrite = false
         val bars: List<Bar> = if (stored.isEmpty()) {
             fetch(p, true, HISTORY_START, end)
@@ -160,7 +161,7 @@ class MarketData(private val proxyBase: String?, private val disk: DailyStore? =
         val cut = nowMs / 1000 - 2 * 86_400
         val complete = bars.filter { it.t < cut }
         if (rewrite || complete.size != stored.size || complete.lastOrNull()?.t != stored.lastOrNull()?.t) {
-            withContext(Dispatchers.IO) { d.save(p.symbol, complete) }
+            withContext(Dispatchers.IO) { d.save(storeKey(p), complete) }
         }
         history[p.symbol] = nowMs to bars
         bars
@@ -178,11 +179,46 @@ class MarketData(private val proxyBase: String?, private val disk: DailyStore? =
             yahooChart(yahooSymbol(p), if (daily) "1d" else "60m", fetchStart, end).first
         }
         if (p.kind == "fund") bars = bars.map { it.copy(t = Nyse.closeOf(Math.floorDiv(it.t, 86_400L) * 86_400L)) }
-        if (p.kind == "crypto" && daily) bars = bars.map { it.copy(t = it.t + 12 * 3600) }
+        if (p.kind == "crypto" && daily) {
+            bars = bars.map { it.copy(t = it.t + 12 * 3600) }
+            // Daily crypto bars start at midnight UTC; the chart's days start at local midnight, as the
+            // day's change does. Rebuild the days from hourly bars where there are hourly bars (Yahoo
+            // keeps 2 years; Coinbase is asked for 60 days only, 5 requests); older days stay as they are.
+            val local = runCatching { localDays(p, fetchStart, end) }.getOrDefault(emptyList())
+            if (local.isNotEmpty()) {
+                val first = local.first().t
+                bars = bars.filter { Buckets.start(it.t, 86_400) < Buckets.start(first, 86_400) } + local
+            }
+        }
         return bars
     }
 
-    private companion object { const val HISTORY_START = 1_420_070_400L } // 2015-01-01 UTC, as the chart's MAX_START
+    /** Daily bars of a crypto from its hourly bars, one per local day (whole days only, today included), at local noon. */
+    private suspend fun localDays(p: Position, fetchStart: Long, end: Long): List<Bar> {
+        val maxDays = if (hasProxy) 729L else 60L
+        val from = Buckets.localMidnight(maxOf(fetchStart, end - maxDays * 86_400)) + 86_400 // first whole local day
+        if (from >= end) return emptyList()
+        val hourly = if (hasProxy) runCatching { yahooChart(yahooSymbol(p), "60m", from, end).first }.getOrNull()?.takeIf { it.isNotEmpty() }
+        else null
+        val bars = hourly ?: coinbaseCandles("${p.symbol}-USD", 3_600L, maxOf(from, end - 60 * 86_400), end)
+        val out = ArrayList<Bar>()
+        for (b in bars.sortedBy { it.t }) {
+            if (b.t < from || !b.c.isFinite() || b.c <= 0) continue
+            val day = Buckets.start(b.t, 86_400)
+            val t = day + 12 * 3600
+            val last = out.lastOrNull()
+            if (last != null && last.t == t) out[out.size - 1] = Bar(t, last.o, maxOf(last.h, b.h), minOf(last.l, b.l), b.c)
+            else out += Bar(t, b.o, b.h, b.l, b.c)
+        }
+        return out
+    }
+
+    companion object {
+        private const val HISTORY_START = 1_420_070_400L // 2015-01-01 UTC, as the chart's MAX_START
+
+        /** Key of a symbol's kept daily history: crypto days on local midnight since this version. */
+        fun storeKey(p: Position): String = if (p.kind == "crypto") p.symbol + "@local-days-1" else p.symbol
+    }
 
     /** Spark quotes for up to 20 Yahoo symbols per call. */
     suspend fun spark(ysyms: List<String>): Map<String, Quote> {

@@ -229,7 +229,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
             saved?.let { feed.importPrices(it) }
             if (running) startFeed()
             riskCloses = emptyMap(); riskLoaded = false
-            val held = snap.positions.filter { it.isMarket }.map { it.symbol }
+            val held = snap.positions.filter { it.isMarket }.map { io.github.brunohp89.portfolio.tracker.MarketData.storeKey(it) }
             scope.launch(kotlinx.coroutines.Dispatchers.IO) { dailyStore.retain(held) }
         }
         recompute()
