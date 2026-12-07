@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -233,9 +234,11 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
     val n = bars.size
 
     // Visible window in bar indices (fractional), kept across live updates, reset on new data unless keepZoom.
-    var viewStart by remember { mutableFloatStateOf(0f) }
-    var viewEnd by remember { mutableFloatStateOf(1f) }
-    var startClose by remember { mutableStateOf<Double?>(null) }
+    // Saveable, so the zoom survives the chart scrolling out of the list and back. NaN = never set:
+    // the first data set then always opens on its period, even when it asks to keep the zoom.
+    var viewStart by rememberSaveable { mutableFloatStateOf(Float.NaN) }
+    var viewEnd by rememberSaveable { mutableFloatStateOf(Float.NaN) }
+    var startClose by rememberSaveable { mutableStateOf<Double?>(null) }
     /** The period's window: from the range start to the last bar, with a little room on the right. */
     fun resetView() {
         if (p == null || p.bars.isEmpty()) return
@@ -247,7 +250,7 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
         startClose = p.bars[max(0, i - 1)].c
     }
     remember(version) {
-        if (p != null && p.bars.isNotEmpty() && !(p.keepZoom && viewEnd > viewStart && viewStart < p.bars.size)) resetView()
+        if (p != null && p.bars.isNotEmpty() && !(p.keepZoom && !viewStart.isNaN() && viewEnd > viewStart && viewStart < p.bars.size)) resetView()
         0
     }
     var cross by remember(version) { mutableStateOf<Int?>(null) }
@@ -579,7 +582,7 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
                 list.take(4).forEachIndexed { j, t ->
                     if (j > 0) append(" · ")
                     withStyle(SpanStyle(color = TRADE_COLOR)) { append(TRADE_LABEL[t.kind] ?: t.kind) }
-                    append(" ${t.sym} ${Fmt.qty(t.qty)}" + (t.amount?.let { " (${usd(it)})" } ?: ""))
+                    append(" ${t.sym}" + (if (t.qty != 0.0) " ${Fmt.qty(t.qty)}" else "") + (t.amount?.let { " (${usd(it)})" } ?: ""))
                 }
                 if (list.size > 4) append(" e altre ${list.size - 4}")
             }

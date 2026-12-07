@@ -24,6 +24,35 @@ Plaid Dashboard (API settings, "Allowed Android package names"): `io.github.brun
 for the signed release, `io.github.brunohp89.portfolio.debug` for debug builds. Without it Plaid
 refuses the link token and the app says so.
 
+Startup: the Tracker opens on the cached snapshot and the last prices of the previous session
+(source "ultimo noto" in the positions, with today's day references when saved the same day), then
+asks in this order: Yahoo quotes, Coinbase and Finnhub WebSockets and the day references, the chart's
+history, the expected shortfall's year of closes; the Worker calls (labels, indicators, drawings,
+snapshot) go in parallel. A snapshot that has not changed keeps the running prices and chart. The
+chart always opens on daily candles over the last 3 months (the PWA too). Daily and weekly candles: each
+symbol's daily history since 2015 is kept on the phone (encrypted cache, gzipped, file names hashed,
+a few MB in all; complete days only, older than 2 days), so the chart is drawn at once from it and
+again after downloading only the last week; if that week disagrees with the kept days (a split) the
+whole history is downloaded again. Symbols no longer held are dropped. Hourly candles are downloaded
+as before.
+
+Position page (tap a position in the Tracker): the symbol's price chart (1h, 4h, 1G, 1S; periods;
+candles or line; the shared indicators; the symbol's trades; the average cost as a dashed line), price
+and day change, change over the period, the position (quantity, value, average cost, cost, open P&L,
+today's P&L, closed P&L, dividends and interest, total P&L, weight, account, class), 52-week high and
+low with the distance from the high, and the trades (first purchase, latest 8). For stocks, from Finnhub's
+free plan with the snapshot's key (not with Finnhub off): company (industry, country and exchange,
+market cap, listing date, website), key metrics (P/E, EPS, beta, dividend yield, 3-month to 1-year
+returns), next earnings with estimates, analysts' ratings of the last month, and up to 10 news of
+the last week that name the ticker or the company. Crypto: Finnhub's crypto news in general. The snapshot has no crypto trades: BTC and ETH show
+their crypto flows as purchases, with the coin quantity from the flows' 4th field (written by the
+brief plugin since 0.14.1, `build_tracker.py`; older snapshots show the amount only). ETFs and
+mutual funds: none (no profile on the free plan). Cached in memory for 30 minutes.
+
+Broker view: under the value, the interest accrued on the CDs and not yet paid (value over face, CDs
+being quoted at par, as of the snapshot's date: the same figure as the brief's "accrued_cd") and the
+total the broker's own app shows, which carries the CDs at face.
+
 Not in the app (still in the PWA): importing a snapshot from a file and copying the Worker's code,
 which only make sense on a computer. Daily and weekly candles use daily bars for the whole history
 (the PWA splits the last year at local midnight with hourly bars), so a crypto daily candle can start

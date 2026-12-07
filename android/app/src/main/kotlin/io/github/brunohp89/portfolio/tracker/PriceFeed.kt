@@ -6,6 +6,7 @@ import io.github.brunohp89.portfolio.core.Position
 import io.github.brunohp89.portfolio.data.Http
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +17,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
@@ -64,6 +69,7 @@ class PriceFeed(private val scope: CoroutineScope, private val market: MarketDat
     fun sourceOf(p: Position): String = if (!p.isMarket) "fisso" else when (live[p.symbol]?.src) {
         null -> "snapshot"
         "poll" -> "Yahoo"
+        "saved" -> "ultimo noto"
         else -> "live"
     }
 
@@ -128,8 +134,10 @@ class PriceFeed(private val scope: CoroutineScope, private val market: MarketDat
         this.benchmark = benchmark
         this.finnhubKey = finnhubKey?.takeIf { it.isNotBlank() && !it.equals("off", true) }
         ensureDay()
-        jobs += scope.launch { loadDayRefs() }
+        // Quotes first: one spark call per 20 symbols gives every stock's price, so it goes ahead of
+        // the per-symbol day references in the proxy's queue.
         jobs += scope.launch { pollLoop() }
+        jobs += scope.launch { loadDayRefs() }
         jobs += scope.launch {
             // Coalesce ticks: at most 4 UI updates a second.
             while (isActive) {
@@ -153,12 +161,47 @@ class PriceFeed(private val scope: CoroutineScope, private val market: MarketDat
     private suspend fun loadDayRefs() {
         val m = ensureDay()
         val now = Instant.now().epochSecond
-        for (p in positions.filter { it.isMarket }) {
-            runCatching {
-                val bars = market.bars(p, "1h", m - 5 * 86_400, now)
-                if (bars.isNotEmpty()) { refsFromBars(p.symbol, bars); noteBars(p.symbol, bars.last().t, bars.last().c) }
+        coroutineScope {
+            for (p in positions.filter { it.isMarket }) launch {
+                runCatching {
+                    val bars = market.bars(p, "1h", m - 5 * 86_400, now)
+                    if (bars.isNotEmpty()) { refsFromBars(p.symbol, bars); noteBars(p.symbol, bars.last().t, bars.last().c) }
+                }
             }
         }
+    }
+
+    /**
+     * Last known prices and today's references, to open the next session with them (shown as
+     * "ultimo noto" until a live price arrives) instead of the snapshot's prices.
+     */
+    fun exportPrices(): String = buildJsonObject {
+        put("day", refDay)
+        put("live", buildJsonObject { for ((s, v) in live) put(s, buildJsonArray { add(v.price); add(v.t) }) })
+        put("bars", buildJsonObject { for ((s, v) in barLast) put(s, buildJsonArray { add(v.first); add(v.second) }) })
+        put("refs", buildJsonObject { for ((s, v) in dayRef) put(s, v) })
+    }.toString()
+
+    /** Seeds prices saved by [exportPrices]; newer data already here wins. References only from today. */
+    fun importPrices(text: String) {
+        val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+        val today = ensureDay()
+        (o["live"] as? JsonObject)?.forEach { (s, v) ->
+            val a = v as? JsonArray ?: return@forEach
+            val price = (a.getOrNull(0) as? JsonPrimitive)?.doubleOrNull ?: return@forEach
+            val t = (a.getOrNull(1) as? JsonPrimitive)?.longOrNull ?: return@forEach
+            if (price.isFinite() && price > 0 && (live[s]?.t ?: Long.MIN_VALUE) < t) live[s] = LivePrice(price, t, "saved")
+        }
+        (o["bars"] as? JsonObject)?.forEach { (s, v) ->
+            val a = v as? JsonArray ?: return@forEach
+            val t = (a.getOrNull(0) as? JsonPrimitive)?.longOrNull ?: return@forEach
+            val c = (a.getOrNull(1) as? JsonPrimitive)?.doubleOrNull ?: return@forEach
+            if ((barLast[s]?.first ?: Long.MIN_VALUE) < t) barLast[s] = t to c
+        }
+        if ((o["day"] as? JsonPrimitive)?.longOrNull == today) {
+            (o["refs"] as? JsonObject)?.forEach { (s, v) -> (v as? JsonPrimitive)?.doubleOrNull?.let { dayRef.putIfAbsent(s, it) } }
+        }
+        dirty = true
     }
 
     private suspend fun pollLoop() {

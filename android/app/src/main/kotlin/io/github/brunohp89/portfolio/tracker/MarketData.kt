@@ -6,7 +6,9 @@ import io.github.brunohp89.portfolio.core.Position
 import io.github.brunohp89.portfolio.data.Http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -30,7 +32,7 @@ data class Quote(val price: Double, val prev: Double?, val t: Long?)
  * Yahoo Finance (through the yahoo-proxy Worker, the snapshot's config.proxy) and Coinbase Exchange,
  * as in tracker.js: Yahoo chart and spark endpoints, Coinbase candles for crypto, a short cache.
  */
-class MarketData(private val proxyBase: String?) {
+class MarketData(private val proxyBase: String?, private val disk: DailyStore? = null) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val yahooLimit = Semaphore(4)
     private val coinbaseLimit = Semaphore(1)
@@ -110,8 +112,61 @@ class MarketData(private val proxyBase: String?) {
     suspend fun bars(p: Position, base: String, start: Long, end: Long): List<Bar> {
         val daily = base == "1d" || p.kind == "fund"
         val fetchStart = if (p.kind == "fund") start - 10 * 86_400 else start
+        if (daily && disk != null) return dailyHistory(p, end).filter { it.t >= fetchStart }
         val key = "${p.symbol}|$daily|${fetchStart / 600}"
         cache[key]?.let { (at, bars) -> if (System.currentTimeMillis() - at < 5 * 60_000) return bars }
+        val bars = fetch(p, daily, fetchStart, end)
+        cache[key] = System.currentTimeMillis() to bars
+        return bars
+    }
+
+    private val history = ConcurrentHashMap<String, Pair<Long, List<Bar>>>()
+    private val locks = ConcurrentHashMap<String, Mutex>()
+
+    /** Daily history kept on the phone, or null when there is none (no network). */
+    suspend fun storedDaily(p: Position): List<Bar>? =
+        history[p.symbol]?.second ?: disk?.let { d -> withContext(Dispatchers.IO) { d.load(p.symbol) } }?.takeIf { it.isNotEmpty() }
+
+    /**
+     * The whole daily history of [p] since 2015 (the chart's indicators need all of it): the days kept
+     * on the phone plus the last week downloaded again. When the overlap disagrees (a split, a fix of
+     * the data) the whole history is downloaded again. Only days older than 2 days are kept, so a day
+     * still moving is never stored. Without network the kept days are returned as they are.
+     */
+    private suspend fun dailyHistory(p: Position, end: Long): List<Bar> = locks.getOrPut(p.symbol) { Mutex() }.withLock {
+        val nowMs = System.currentTimeMillis()
+        history[p.symbol]?.let { (at, bars) -> if (nowMs - at < 5 * 60_000) return@withLock bars }
+        val d = disk!!
+        val stored = history[p.symbol]?.second ?: withContext(Dispatchers.IO) { d.load(p.symbol) }.orEmpty()
+        var rewrite = false
+        val bars: List<Bar> = if (stored.isEmpty()) {
+            fetch(p, true, HISTORY_START, end)
+        } else {
+            val last = stored.last().t
+            val fresh = try {
+                fetch(p, true, last - 7 * 86_400, end)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                return@withLock stored
+            }
+            val byT = HashMap<Long, Bar>(stored.size * 2).apply { for (b in stored) put(b.t, b) }
+            val consistent = fresh.filter { it.t <= last }.all { f -> byT[f.t]?.let { kotlin.math.abs(it.c / f.c - 1) < 0.05 } ?: true }
+            when {
+                !consistent -> { rewrite = true; fetch(p, true, HISTORY_START, end) }
+                fresh.isEmpty() -> stored
+                else -> stored.filter { it.t < fresh.first().t } + fresh
+            }
+        }
+        val cut = nowMs / 1000 - 2 * 86_400
+        val complete = bars.filter { it.t < cut }
+        if (rewrite || complete.size != stored.size || complete.lastOrNull()?.t != stored.lastOrNull()?.t) {
+            withContext(Dispatchers.IO) { d.save(p.symbol, complete) }
+        }
+        history[p.symbol] = nowMs to bars
+        bars
+    }
+
+    private suspend fun fetch(p: Position, daily: Boolean, fetchStart: Long, end: Long): List<Bar> {
         val gran = if (daily) 86_400L else 3_600L
         var bars: List<Bar> = if (p.kind == "crypto") {
             val requests = (end - fetchStart) / (gran * 300) + 1
@@ -124,9 +179,10 @@ class MarketData(private val proxyBase: String?) {
         }
         if (p.kind == "fund") bars = bars.map { it.copy(t = Nyse.closeOf(Math.floorDiv(it.t, 86_400L) * 86_400L)) }
         if (p.kind == "crypto" && daily) bars = bars.map { it.copy(t = it.t + 12 * 3600) }
-        cache[key] = System.currentTimeMillis() to bars
         return bars
     }
+
+    private companion object { const val HISTORY_START = 1_420_070_400L } // 2015-01-01 UTC, as the chart's MAX_START
 
     /** Spark quotes for up to 20 Yahoo symbols per call. */
     suspend fun spark(ysyms: List<String>): Map<String, Quote> {

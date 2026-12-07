@@ -36,7 +36,17 @@ data class Snapshot(
     val finnhub: String?,
     /** Trades of the snapshot (buy, sell, reinvest, out, sent), null when the snapshot has none. */
     val trades: List<Trade>? = null,
-)
+    /**
+     * Crypto purchases and withdrawals from the crypto flows ([date, symbol, USD amount]): the snapshot
+     * has no crypto trades, so these are the only movements of BTC and ETH. Quantity from the optional
+     * 4th field ([date, symbol, amount, quantity], brief plugin 0.14.1), else 0 (unknown).
+     */
+    val cryptoMoves: List<Trade> = emptyList(),
+) {
+    /** Movements of [symbol]: its trades, or for crypto its flows. Oldest first. */
+    fun movesOf(symbol: String): List<Trade> =
+        trades.orEmpty().filter { it.symbol == symbol }.ifEmpty { cryptoMoves.filter { it.symbol == symbol } }.sortedBy { it.date }
+}
 
 /** One trade: [date, symbol, kind, quantity, amount?] in the snapshot. */
 data class Trade(val date: String, val symbol: String, val kind: String, val qty: Double, val amount: Double?)
@@ -157,6 +167,14 @@ object SnapshotParser {
             history = history,
             proxy = config?.get("proxy").str(),
             finnhub = config?.get("finnhub").str(),
+            cryptoMoves = (o.obj("flows")?.get("crypto") as? JsonArray).orEmpty().mapNotNull { row ->
+                val r = row as? JsonArray ?: return@mapNotNull null
+                if (r.size < 3) return@mapNotNull null
+                val amount = r[2].num()?.takeIf { it != 0.0 } ?: return@mapNotNull null
+                // The 4th field, the coin quantity, is written by the brief since plugin 0.14.1.
+                val qty = r.getOrNull(3).num()?.let { kotlin.math.abs(it) } ?: 0.0
+                Trade(r[0].str()?.take(10) ?: return@mapNotNull null, r[1].str() ?: return@mapNotNull null, if (amount > 0) "buy" else "out", qty, kotlin.math.abs(amount))
+            },
             trades = (o["trades"] as? JsonArray)?.mapNotNull { row ->
                 val r = row as? JsonArray ?: return@mapNotNull null
                 Trade(

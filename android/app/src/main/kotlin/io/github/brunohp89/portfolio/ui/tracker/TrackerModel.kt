@@ -92,6 +92,25 @@ data class TrackerState(
     val editNote: String? = null,
 )
 
+/** Detail page of one symbol: its own price chart (interval, period, candles or line). */
+data class DetailState(
+    val symbol: String? = null,
+    val interval: Interval = Interval.D1,
+    val range: String = "3M",
+    val candles: Boolean = true,
+    val loading: Boolean = false,
+    val note: String? = null,
+    val payload: String? = null,
+    val version: Int = 0,
+    /** Open of the first bar of the period shown, for the period's change. */
+    val periodOpen: Double? = null,
+    val high52: Double? = null,
+    val low52: Double? = null,
+    /** Company, key metrics, analysts, earnings and news from Finnhub; null until loaded or when off. */
+    val info: io.github.brunohp89.portfolio.tracker.SymbolInfo? = null,
+    val infoLoading: Boolean = false,
+)
+
 /** KPIs and rows recomputed at every price tick. */
 data class LiveView(
     val kpis: Metrics.Kpis? = null,
@@ -119,6 +138,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
     private val _live = MutableStateFlow(LiveView())
     val live: StateFlow<LiveView> = _live.asStateFlow()
 
+    private val dailyStore = io.github.brunohp89.portfolio.tracker.DailyStore(app.cache)
     private var market = MarketData(null)
     private var feed = PriceFeed(scope, market)
     private var etag: String? = store.getString("tracker.etag")
@@ -131,59 +151,50 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
     private var drawings: JsonElement? = null
     private var running = false
 
-    init {
-        _state.update {
-            it.copy(
-                scope = runCatching { Scope.valueOf(store.getString("tracker.scope") ?: "ALL") }.getOrDefault(Scope.ALL),
-                interval = Interval.entries.firstOrNull { i -> i.key == store.getString("tracker.interval") } ?: Interval.D1,
-                candles = store.getString("tracker.candles") != "false",
-                realValue = store.getString("tracker.real") == "true",
-                custom = store.getString("tracker.custom")?.split(',')?.filter { s -> s.isNotBlank() }?.toSet().orEmpty(),
-                scaleMode = store.getString("tracker.scale")?.toIntOrNull() ?: 0,
-                showFlows = store.getString("tracker.flows") != "false",
-                showTrades = store.getString("tracker.trades") != "false",
-                includeStatic = store.getString("tracker.static") != "false",
-                showReal = store.getString("tracker.realLine") != "false",
-                showContrib = store.getString("tracker.contribLine") != "false",
-            )
-        }
-        val iv = _state.value.interval
-        val savedRange = store.getString("tracker.range")
-        _state.update { it.copy(range = if (savedRange != null && savedRange in iv.allRanges) savedRange else iv.defaultRange) }
-        app.cache.get("labels")?.let { t -> runCatching { AppJson.decodeFromString<Labels>(t) }.getOrNull()?.let { l -> _state.update { it.copy(labels = l) } } }
-        app.cache.get("snapshot")?.let { t -> runCatching { SnapshotParser.parse(t) }.getOrNull()?.let { applySnapshot(it, fromCache = true) } }
-        app.cache.get("indicators")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["indicators"] }.getOrNull()?.let { setIndicatorsLocal(it) } }
-        app.cache.get("drawings")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["drawings"] }.getOrNull()?.let { drawings = it } }
-        refresh()
-    }
 
     private val brokerName get() = _state.value.labels.broker ?: "Broker"
     private val brokerKey get() = _state.value.labels.brokerKey ?: "broker"
 
+    private var refreshJob: Job? = null
+
+    /** Labels, indicators, drawings and the snapshot from the Worker, in parallel; one run at a time. */
     fun refresh() {
-        scope.launch {
+        if (refreshJob?.isActive == true) return
+        refreshJob = scope.launch {
             _state.update { it.copy(loading = true, error = null) }
             try {
-                val labels = runCatching { api.labels() }.getOrNull()
+                val hasSnap = _state.value.snapshot != null
+                val labelsCall = async { runCatching { api.labels() }.getOrNull() }
+                val indicatorsCall = async { runCatching { api.indicators() }.getOrNull() }
+                val drawingsCall = async { runCatching { api.drawings() }.getOrNull() }
+                val snapCall = async { api.snapshot(if (hasSnap) etag else null) }
+                val labels = labelsCall.await()
+                var labelsChanged = false
                 if (labels != null && labels != _state.value.labels) {
+                    labelsChanged = true
                     app.cache.put("labels", AppJson.encodeToString(labels))
                     _state.update { it.copy(labels = labels, brokerName = labels.broker ?: "Broker") }
                 }
-                runCatching { api.indicators() }.getOrNull()?.let { t ->
+                val indicatorsText = indicatorsCall.await()
+                val indicatorsChanged = indicatorsText != null && indicatorsText != app.cache.get("indicators")
+                indicatorsText?.let { t ->
                     app.cache.put("indicators", t); AppJson.parseToJsonElement(t).jsonObject["indicators"]?.let { setIndicatorsLocal(it) }
                 }
-                runCatching { api.drawings() }.getOrNull()?.let { t ->
-                    app.cache.put("drawings", t); drawings = AppJson.parseToJsonElement(t).jsonObject["drawings"]
+                val drawingsText = drawingsCall.await()
+                val drawingsChanged = drawingsText != null && drawingsText != app.cache.get("drawings")
+                drawingsText?.let { t -> app.cache.put("drawings", t); drawings = AppJson.parseToJsonElement(t).jsonObject["drawings"] }
+                val res = snapCall.await()
+                val snap = res?.let { (text, tag) ->
+                    SnapshotParser.parse(text).also {
+                        app.cache.put("snapshot", text)
+                        etag = tag; store.putString("tracker.etag", tag)
+                    }
                 }
-                val res = api.snapshot(if (_state.value.snapshot != null) etag else null)
-                if (res != null) {
-                    val (text, tag) = res
-                    val snap = SnapshotParser.parse(text)
-                    app.cache.put("snapshot", text)
-                    etag = tag; store.putString("tracker.etag", tag)
-                    applySnapshot(snap, fromCache = false)
-                } else if (labels != null) {
-                    _state.value.snapshot?.let { applySnapshot(it, fromCache = false) }
+                when {
+                    snap != null -> applySnapshot(snap)
+                    // Same snapshot (304): the prices and the chart already running stay as they are.
+                    labelsChanged -> { recompute(); rebuild() }
+                    (drawingsChanged || indicatorsChanged) && lastBars.isNotEmpty() -> rebuildPayloadOnly(keepZoom = true)
                 }
                 _state.update { it.copy(loading = false) }
             } catch (e: Exception) {
@@ -192,26 +203,49 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         }
     }
 
-    private fun applySnapshot(snap: Snapshot, fromCache: Boolean) {
-        val same = _state.value.snapshot?.let { it.asof == snap.asof && it.positions == snap.positions } == true
+    private var marketProxy: String? = null
+    private var feedKey: List<Any?>? = null
+
+    /**
+     * Shows [snap]. The price feed (and the market data cache) is replaced only when what it follows
+     * changed (positions, benchmark, proxy, Finnhub, polling), carrying over the prices it has; the
+     * chart and the risk figures are rebuilt only once the screen runs.
+     */
+    private fun applySnapshot(snap: Snapshot, force: Boolean = false) {
+        val prev = _state.value.snapshot
         _state.update { it.copy(snapshot = snap, brokerName = it.labels.broker ?: "Broker") }
-        if (same && !fromCache && running) { rebuild(); return }
         val cfg = store.settings.value
-        market = MarketData(cfg.proxyOverride.ifBlank { null } ?: snap.proxy)
-        feed.stop()
-        feed = PriceFeed(scope, market, cfg.pollSec)
-        if (running || !fromCache) startFeed()
-        rebuild()
-        loadRisk()
+        val proxy = cfg.proxyOverride.ifBlank { null } ?: snap.proxy
+        val finnhub = if (cfg.finnhubEnabled) cfg.finnhubKeyOverride.ifBlank { null } ?: snap.finnhub else null
+        val key = listOf(snap.positions, snap.benchmark?.weights?.keys?.toList(), proxy, finnhub, cfg.pollSec, cfg.timeZone)
+        if (force || key != feedKey) {
+            val saved = if (feedKey == null) app.cache.get("tracker.prices") else feed.exportPrices()
+            feedKey = key
+            if (force || proxy != marketProxy || prev == null) { market = MarketData(proxy, dailyStore); marketProxy = proxy }
+            feed.stop()
+            feed = PriceFeed(scope, market, cfg.pollSec)
+            saved?.let { feed.importPrices(it) }
+            if (running) startFeed()
+            riskCloses = emptyMap(); riskLoaded = false
+            val held = snap.positions.filter { it.isMarket }.map { it.symbol }
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) { dailyStore.retain(held) }
+        }
+        recompute()
+        if (running) rebuild() else chartStale = true
     }
+
+    /** The chart (and the risk figures after it) wait for the screen: set when they must be built. */
+    private var chartStale = false
 
     // ---------- expected shortfall (daily closes over 420 days) ----------
 
     private var riskCloses: Map<String, Map<String, Double>> = emptyMap()
     private var riskJob: Job? = null
+    private var riskLoaded = false
 
     private fun loadRisk() {
         val snap = _state.value.snapshot ?: return
+        riskLoaded = true
         riskJob?.cancel()
         riskJob = scope.launch {
             _live.update { it.copy(esLoading = true) }
@@ -229,7 +263,6 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
 
     private fun startFeed() {
         val snap = _state.value.snapshot ?: return
-        running = true
         val cfg = store.settings.value
         val finnhub = if (cfg.finnhubEnabled) cfg.finnhubKeyOverride.ifBlank { null } ?: snap.finnhub else null
         feed.start(snap.positions, snap.benchmark?.weights?.keys?.toList().orEmpty(), finnhub)
@@ -243,12 +276,22 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         }
     }
 
+    /**
+     * The screen shows: live prices first (quotes, WebSockets, day references), then the chart's
+     * history, then the Worker. They share the proxy's few connections, so the order is what decides
+     * how soon the values are current.
+     */
     fun resume() {
-        if (!running) startFeed()
+        if (!running) {
+            running = true
+            startFeed()
+            if (chartStale || lastBars.isEmpty()) { chartStale = false; rebuild() }
+        }
         refresh()
     }
 
     fun pause() {
+        if (running) app.cache.put("tracker.prices", feed.exportPrices())
         running = false
         tickJob?.cancel()
         statusJob?.cancel()
@@ -367,16 +410,14 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
     fun clearDrawings() = drawingOp(buildJsonObject { put("op", "clear"); put("view", viewKey()) })
 
     fun setInterval(iv: Interval) {
-        store.putString("tracker.interval", iv.key)
         val range = if (_state.value.range in iv.allRanges) _state.value.range else iv.defaultRange
-        store.putString("tracker.range", range)
         _state.update { it.copy(interval = iv, range = range) }
         rebuild()
     }
 
-    fun setRange(r: String) { store.putString("tracker.range", r); _state.update { it.copy(range = r, chartVersion = it.chartVersion + 1) }; rebuildPayloadOnly() }
+    fun setRange(r: String) { _state.update { it.copy(range = r, chartVersion = it.chartVersion + 1) }; rebuildPayloadOnly() }
 
-    fun setCandles(on: Boolean) { store.putString("tracker.candles", on.toString()); _state.update { it.copy(candles = on) }; rebuildPayloadOnly() }
+    fun setCandles(on: Boolean) { _state.update { it.copy(candles = on) }; rebuildPayloadOnly() }
 
     private var pricesConfig: List<Any> = store.settings.value.let { listOf(it.timeZone, it.proxyOverride, it.finnhubKeyOverride, it.pollSec, it.finnhubEnabled) }
 
@@ -386,7 +427,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         val now = listOf(cfg.timeZone, cfg.proxyOverride, cfg.finnhubKeyOverride, cfg.pollSec, cfg.finnhubEnabled)
         if (now == pricesConfig) return
         pricesConfig = now
-        _state.value.snapshot?.let { applySnapshot(it, fromCache = false) }
+        _state.value.snapshot?.let { applySnapshot(it, force = true) }
     }
 
     /** Finnhub key for company logos: the one in Settings, else the snapshot's. */
@@ -501,7 +542,7 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
             val bucket: (Long) -> Long = { t -> Buckets.start(t, iv.sec) }
             val market = m.positions.filter { it.isMarket }
             val staticValue = m.positions.filter { !it.isMarket && s.scope != Scope.CRYPTO && s.includeStatic }.sumOf { it.value }
-            var start = if (iv.intraday) maxOf(now - INTRADAY_MAX_DAYS * 86_400, minOf(now - INTRADAY_DAYS * 86_400, lastContribStart(snapshot) - 86_400)) else MAX_START
+            val start = if (iv.intraday) maxOf(now - INTRADAY_MAX_DAYS * 86_400, minOf(now - INTRADAY_DAYS * 86_400, lastContribStart(snapshot) - 86_400)) else MAX_START
             val real = if (s.realValue && !iv.intraday) m.realHistory() else null
             if (real != null) {
                 // Storico reale: daily closes from the brief, then the holdings at live prices after the last day.
@@ -525,35 +566,65 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                 lastBarsMeta = Buckets.localDay(real.first().first) to Buckets.localDay(real.first().first)
                 _state.update { it.copy(chartNote = if (missing.isNotEmpty()) "Senza prezzi recenti: " + missing.joinToString { p -> p.symbol } else null) }
             } else {
+                val from = start
+                // Daily and weekly candles: draw at once from the history kept on the phone, then again
+                // once the last days are downloaded (the live price makes today's candle meanwhile).
+                var drewCached = false
+                if (!iv.intraday) {
+                    val cached = market.map { p -> p to this@TrackerModel.market.storedDaily(p) }
+                    if (market.isNotEmpty() && cached.all { !it.second.isNullOrEmpty() }) {
+                        drawSeries(cached.map { (p, b) -> p to SymbolSeries(p.qty, b!!.filter { it.t >= from }) }.filter { it.second.bars.isNotEmpty() }, emptyList(), from, now, iv, staticValue, bucket, market)
+                        rebuildPayloadOnly()
+                        _state.update { it.copy(chartLoading = false) }
+                        recompute()
+                        drewCached = true
+                    }
+                }
                 val results = market.map { p ->
-                    async { p to runCatching { this@TrackerModel.market.bars(p, if (iv.intraday) "1h" else "1d", start, now) } }
+                    async { p to runCatching { this@TrackerModel.market.bars(p, if (iv.intraday) "1h" else "1d", from, now) } }
                 }.awaitAll()
                 val ok = results.filter { it.second.getOrNull()?.isNotEmpty() == true }.map { (p, r) -> p to SymbolSeries(p.qty, r.getOrThrow()) }
                 val missing = results.filter { it.second.getOrNull().isNullOrEmpty() }.map { it.first }
-                ok.forEach { (p, ser) -> ser.bars.lastOrNull()?.let { feed.noteBars(p.symbol, it.t, it.c) } }
-                if (iv.intraday) ok.forEach { (p, ser) -> feed.refsFromBars(p.symbol, ser.bars) }
-                val constant = staticValue + missing.sumOf { it.qty * feed.priceOf(it) }
-                val allFrom = ok.maxOfOrNull { it.second.bars.first().t } ?: start
-                if (!iv.intraday) start = maxOf(start, minOf(allFrom, now - RANGE_DAYS.getValue("5Y") * 86_400))
-                aggSeries = ok; aggConstant = constant
-                var bars = aggregate(ok.map { it.second }, constant, start, bucket)
-                if (bars.isEmpty()) {
-                    val v = constant + ok.sumOf { (p, ser) -> ser.qty * feed.priceOf(p) }
-                    bars = listOf(Bar(bucket(now), v, v, v, v))
-                }
-                lastBars = bars
-                lastBarsMeta = start to (if (iv.intraday) start else allFrom)
-                val note = when {
-                    !this@TrackerModel.market.hasProxy && market.any { it.kind != "crypto" } -> "Proxy Yahoo non configurato nello snapshot: storico azioni non disponibile"
-                    missing.isNotEmpty() -> "Senza storico (valore costante): " + missing.joinToString { it.symbol }
-                    else -> null
-                }
-                _state.update { it.copy(chartNote = note) }
+                drawSeries(ok, missing, from, now, iv, staticValue, bucket, market)
+                rebuildPayloadOnly(keepZoom = drewCached)
+                _state.update { it.copy(chartLoading = false) }
+                recompute()
+                if (!riskLoaded) loadRisk()
+                return@launch
             }
             rebuildPayloadOnly()
             _state.update { it.copy(chartLoading = false) }
             recompute()
+            // Expected shortfall needs another year of daily closes per symbol: after the chart, not before it.
+            if (!riskLoaded) loadRisk()
         }
+    }
+
+    /** Chart bars of the view from the series of its symbols (constant value for those without one). */
+    private fun drawSeries(
+        ok: List<Pair<Position, SymbolSeries>>, missing: List<Position>, from: Long, now: Long, iv: Interval,
+        staticValue: Double, bucket: (Long) -> Long, market: List<Position>,
+    ) {
+        var start = from
+        ok.forEach { (p, ser) -> ser.bars.lastOrNull()?.let { feed.noteBars(p.symbol, it.t, it.c) } }
+        if (iv.intraday) ok.forEach { (p, ser) -> feed.refsFromBars(p.symbol, ser.bars) }
+        val constant = staticValue + missing.sumOf { it.qty * feed.priceOf(it) }
+        val allFrom = ok.maxOfOrNull { it.second.bars.first().t } ?: start
+        if (!iv.intraday) start = maxOf(start, minOf(allFrom, now - RANGE_DAYS.getValue("5Y") * 86_400))
+        aggSeries = ok; aggConstant = constant
+        var bars = aggregate(ok.map { it.second }, constant, start, bucket)
+        if (bars.isEmpty()) {
+            val v = constant + ok.sumOf { (p, ser) -> ser.qty * feed.priceOf(p) }
+            bars = listOf(Bar(bucket(now), v, v, v, v))
+        }
+        lastBars = bars
+        lastBarsMeta = start to (if (iv.intraday) start else allFrom)
+        val note = when {
+            !this.market.hasProxy && market.any { it.kind != "crypto" } -> "Proxy Yahoo non configurato nello snapshot: storico azioni non disponibile"
+            missing.isNotEmpty() -> "Senza storico (valore costante): " + missing.joinToString { it.symbol }
+            else -> null
+        }
+        _state.update { it.copy(chartNote = note) }
     }
 
     /** Range start of the zoom (UTC seconds) for the current interval and period. */
@@ -678,9 +749,181 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         _state.update { it.copy(chartPayload = AppJson.encodeToString(payload), chartVersion = it.chartVersion + 1) }
     }
 
+    /**
+     * Interest accrued on the view's CDs and not yet paid, as the brief counts it: a CD is quoted at
+     * par (price 100, quantity = face amount), so its value over the face is the accrued interest.
+     * The broker's own app shows the CDs at face, so its total is the view's value minus this.
+     * As of the snapshot's date; null when the view holds no CD with accrued interest.
+     */
+    fun cdAccrued(s: TrackerState = _state.value): Double? {
+        if (!s.includeStatic || s.scope == Scope.CRYPTO) return null
+        val sum = metrics(s)?.positions.orEmpty()
+            .filter { !it.isMarket && kotlin.math.abs(it.price - 100.0) < 1e-9 && it.qty > 0 && it.value > it.qty }
+            .sumOf { it.value - it.qty }
+        return sum.takeIf { it >= 0.005 }
+    }
+
+    // ---------- one symbol: price chart of the detail page ----------
+
+    private val _detail = MutableStateFlow(DetailState())
+    val detail: StateFlow<DetailState> = _detail.asStateFlow()
+    private var detailBars: List<Bar> = emptyList()
+    private var detailJob: Job? = null
+
+    private fun detailPosition(symbol: String?): Position? = _state.value.snapshot?.positions?.firstOrNull { it.symbol == symbol && it.isMarket }
+
+    fun openDetail(symbol: String) {
+        if (_detail.value.symbol == symbol) return
+        detailBars = emptyList()
+        _detail.value = DetailState(symbol = symbol)
+        loadDetail()
+        loadInfo()
+    }
+
+    private var finnhubClient: io.github.brunohp89.portfolio.tracker.Finnhub? = null
+    private var infoJob: Job? = null
+
+    /** Finnhub's page data for stocks (ETFs and funds get none) and crypto news; nothing with Finnhub off. */
+    private fun loadInfo() {
+        val p = detailPosition(_detail.value.symbol) ?: return
+        if (p.kind != "equity" && p.kind != "crypto") return
+        val key = finnhubKey()?.takeIf { store.settings.value.finnhubEnabled && it.isNotBlank() && !it.equals("off", true) }
+        if (key == null) {
+            _detail.update { it.copy(info = io.github.brunohp89.portfolio.tracker.SymbolInfo(error = "Finnhub è disattivato nelle Impostazioni o manca la chiave")) }
+            return
+        }
+        val client = finnhubClient?.takeIf { finnhubClientKey == key } ?: io.github.brunohp89.portfolio.tracker.Finnhub(key).also { finnhubClient = it; finnhubClientKey = key }
+        infoJob?.cancel()
+        infoJob = scope.launch {
+            _detail.update { it.copy(infoLoading = true) }
+            val info = try {
+                client.info(p.symbol, p.kind == "crypto")
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                io.github.brunohp89.portfolio.tracker.SymbolInfo(error = e.userMessage())
+            }
+            _detail.update { if (it.symbol == p.symbol) it.copy(info = info, infoLoading = false) else it }
+        }
+    }
+    private var finnhubClientKey: String? = null
+
+    /** Asks Finnhub again for the page's company data and news. */
+    fun retryInfo() = loadInfo()
+
+    fun closeDetail() { detailJob?.cancel(); infoJob?.cancel(); detailBars = emptyList(); _detail.value = DetailState() }
+
+    fun setDetailInterval(iv: Interval) {
+        _detail.update { it.copy(interval = iv, range = if (it.range in iv.ranges) it.range else iv.defaultRange) }
+        loadDetail()
+    }
+
+    fun setDetailRange(r: String) { _detail.update { it.copy(range = r) }; detailPayload() }
+
+    fun setDetailCandles(on: Boolean) { _detail.update { it.copy(candles = on) }; detailPayload() }
+
+    private fun loadDetail() {
+        val p = detailPosition(_detail.value.symbol) ?: return
+        detailJob?.cancel()
+        detailJob = scope.launch {
+            _detail.update { it.copy(loading = true, note = null) }
+            val iv = _detail.value.interval
+            val now = Instant.now().epochSecond
+            try {
+                // Daily history comes from the phone's copy (see MarketData.dailyHistory); hourly from Yahoo.
+                val raw = if (iv.intraday) market.bars(p, "1h", now - INTRADAY_DAYS * 86_400, now) else market.bars(p, "1d", MAX_START, now)
+                detailBars = resample(raw, { t -> Buckets.start(t, iv.sec) })
+                raw.lastOrNull()?.let { feed.noteBars(p.symbol, it.t, it.c) }
+                val year = detailBars.filter { it.t >= now - 365 * 86_400 }
+                _detail.update {
+                    it.copy(
+                        high52 = year.maxOfOrNull { b -> b.h }, low52 = year.minOfOrNull { b -> b.l },
+                        note = if (raw.isEmpty()) "Storico non disponibile" else null,
+                    )
+                }
+                detailPayload()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _detail.update { it.copy(note = "Storico non disponibile: " + e.userMessage()) }
+            } finally {
+                _detail.update { it.copy(loading = false) }
+            }
+        }
+    }
+
+    private fun detailPayload() {
+        val d = _detail.value
+        val p = detailPosition(d.symbol) ?: return
+        val bars = detailBars
+        if (bars.isEmpty()) { _detail.update { it.copy(payload = null, version = it.version + 1, periodOpen = null) }; return }
+        val sec = d.interval.sec
+        val now = Instant.now().epochSecond
+        val fromT = RANGE_DAYS[d.range]?.let { Buckets.start(now - it * 86_400, sec) }
+        fun indexAtOrAfter(t: Long): Int { val i = bars.indexOfFirst { it.t >= t }; return i }
+        val first = fromT?.let { indexAtOrAfter(it).takeIf { i -> i >= 0 } } ?: 0
+        val payload = buildJsonObject {
+            put("type", if (d.candles) "candle" else "line")
+            put("scale", 0)
+            put("keepZoom", false)
+            put("interval", d.interval.key)
+            put("view", "sym:" + p.symbol)
+            if (fromT != null) put("from", Buckets.chartTime(fromT))
+            put("bars", buildJsonArray {
+                for (b in bars) add(buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(Buckets.chartTime(b.t))); add(kotlinx.serialization.json.JsonPrimitive(b.o)); add(kotlinx.serialization.json.JsonPrimitive(b.h)); add(kotlinx.serialization.json.JsonPrimitive(b.l)); add(kotlinx.serialization.json.JsonPrimitive(b.c)) })
+            })
+            put("indicators", indicators)
+            // The symbol's trades, on the bar of their day.
+            put("trades", buildJsonArray {
+                for (t in _state.value.snapshot?.movesOf(p.symbol).orEmpty()) {
+                    val day = runCatching { Buckets.localDay(t.date) }.getOrNull() ?: continue
+                    val i = indexAtOrAfter(Buckets.start(day, sec)).takeIf { it >= 0 } ?: continue
+                    add(buildJsonObject {
+                        put("time", Buckets.chartTime(bars[i].t))
+                        put("kind", t.kind); put("sym", t.symbol); put("qty", t.qty)
+                        t.amount?.let { put("amount", it) }
+                    })
+                }
+            })
+            // Average cost of the position: above it the position is in profit.
+            if (p.qty > 0 && p.cost > 0) {
+                put("lines", buildJsonArray {
+                    add(lineJson("prezzo medio", "#f0b429", true, sortedMapOf(Buckets.chartTime(bars.first().t) to p.cost / p.qty, Buckets.chartTime(bars.last().t) to p.cost / p.qty)))
+                })
+            }
+        }
+        _detail.update { it.copy(payload = AppJson.encodeToString(payload), version = it.version + 1, periodOpen = bars[first].o) }
+    }
+
     /** Patrimonio (portfolio at live prices + accounts), or null without account data. */
     fun netWorth(liquidityUsd: Double?): Double? = liquidityUsd?.let { l -> _live.value.kpis?.total?.plus(l) }
 
     @Suppress("unused")
     private fun today(): String = LocalDate.now(ZoneOffset.UTC).toString()
+
+    // Last in the class on purpose: Kotlin runs property initializers and init blocks in text order,
+    // and this one already reads state declared above (risk closes, bars, feed key).
+    init {
+        _state.update {
+            it.copy(
+                scope = runCatching { Scope.valueOf(store.getString("tracker.scope") ?: "ALL") }.getOrDefault(Scope.ALL),
+                // The chart always opens on daily candles over the last 3 months; other choices last for the session.
+                interval = Interval.D1,
+                range = Interval.D1.defaultRange,
+                candles = true,
+                realValue = store.getString("tracker.real") == "true",
+                custom = store.getString("tracker.custom")?.split(',')?.filter { s -> s.isNotBlank() }?.toSet().orEmpty(),
+                scaleMode = store.getString("tracker.scale")?.toIntOrNull() ?: 0,
+                showFlows = store.getString("tracker.flows") != "false",
+                showTrades = store.getString("tracker.trades") != "false",
+                includeStatic = store.getString("tracker.static") != "false",
+                showReal = store.getString("tracker.realLine") != "false",
+                showContrib = store.getString("tracker.contribLine") != "false",
+            )
+        }
+        app.cache.get("labels")?.let { t -> runCatching { AppJson.decodeFromString<Labels>(t) }.getOrNull()?.let { l -> _state.update { it.copy(labels = l) } } }
+        app.cache.get("indicators")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["indicators"] }.getOrNull()?.let { setIndicatorsLocal(it) } }
+        app.cache.get("drawings")?.let { t -> runCatching { AppJson.parseToJsonElement(t).jsonObject["drawings"] }.getOrNull()?.let { drawings = it } }
+        // The cached snapshot and the last prices seen give the KPIs at once; nothing is fetched here:
+        // resume() (always called when the screen shows) starts the prices, then the chart, then the Worker.
+        app.cache.get("snapshot")?.let { t -> runCatching { SnapshotParser.parse(t) }.getOrNull()?.let { applySnapshot(it) } }
+    }
 }
