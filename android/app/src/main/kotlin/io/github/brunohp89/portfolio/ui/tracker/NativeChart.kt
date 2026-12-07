@@ -226,8 +226,9 @@ fun NativeChart(payload: String?, version: Int, lastBar: Bar?, tool: String?, on
             val last = b.last()
             when {
                 lb.t < last.t -> b
-                lb.t == last.t -> b.dropLast(1) + Cb(last.t, last.o, max(last.h, lb.c), min(last.l, lb.c), lb.c)
-                else -> b + Cb(lb.t, last.c, max(last.c, lb.c), min(last.c, lb.c), lb.c)
+                // A live bar with its own open (today's daily candle: the value at local midnight) keeps it
+                lb.t == last.t -> { val o = if (lb.o != lb.c) lb.o else last.o; b.dropLast(1) + Cb(last.t, o, maxOf(last.h, lb.c, o), minOf(last.l, lb.c, o), lb.c) }
+                else -> { val o = if (lb.o != lb.c) lb.o else last.c; b + Cb(lb.t, o, max(o, lb.c), min(o, lb.c), lb.c) }
             }
         }
     }

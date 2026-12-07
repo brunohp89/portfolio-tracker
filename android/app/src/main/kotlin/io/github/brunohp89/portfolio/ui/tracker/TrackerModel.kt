@@ -36,6 +36,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
+import kotlin.math.max
+import kotlin.math.min
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -512,7 +514,11 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
         val value = aggConstant + aggSeries.sumOf { (p, ser) -> ser.qty * feed.priceOf(p) }
         val now = Instant.now().epochSecond
         val k = Buckets.start(now, s.interval.sec)
-        return Bar(Buckets.chartTime(k), value, value, value, value)
+        // Today's daily candle opens at the value of local midnight, the same reference as the day's
+        // change: crypto daily bars start at midnight UTC (19:00 or 20:00 in New York the evening
+        // before), so the candle and the day's change could disagree in sign.
+        val open = if (s.interval.sec == 86_400L) value - m.kpis().day else value
+        return Bar(Buckets.chartTime(k), open, max(open, value), min(open, value), value)
     }
 
     // ---------- chart ----------
