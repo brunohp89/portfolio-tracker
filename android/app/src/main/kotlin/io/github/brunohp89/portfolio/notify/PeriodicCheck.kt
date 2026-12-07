@@ -69,16 +69,30 @@ class PeriodicCheck(context: Context, params: WorkerParameters) : CoroutineWorke
         val recent = api.recentTransactions(days = 5).transactions
         val seen = loadSeen(store)
         val firstRun = store.getString(KEY_SEEN) == null
+        // Before this version only ids were remembered: record the contents of what is there now
+        // without notifying it again.
+        val contentsKnown = store.getString(KEY_FP_READY) != null
         val fresh = mutableListOf<RecentTransaction>()
+        // Wallet re-creates a bank's records at every sync of that bank, with new ids (Hype: about
+        // every 8 hours), so a transaction is also recognised by its contents. The n-th identical
+        // transaction of a day counts on its own, so two equal purchases still give two alerts.
+        val occurrences = HashMap<String, Int>()
         for (t in recent) {
-            if (seen.containsKey(t.key)) continue
+            val fp0 = fingerprint(t)
+            val n = (occurrences[fp0] ?: 0) + 1
+            occurrences[fp0] = n
+            val fp = "$fp0#$n"
+            val known = seen.containsKey(t.key) || seen.containsKey(fp) || !contentsKnown
             seen[t.key] = t.date
+            seen[fp] = t.date
+            if (known) continue
             // A posted transaction replacing a pending one already notified: no second alert.
             if (t.pendingId != null && seen.containsKey(t.pendingId)) continue
             if (t.status == "excluded") continue
             if (!firstRun) fresh += t
         }
         saveSeen(store, seen)
+        store.putString(KEY_FP_READY, "1")
         if (firstRun || !settings.notifyTransactions) return
         val shown = fresh.filter { t -> t.amount > 0 || abs(t.amount) > settings.notifyMinAmount }
         if (shown.isEmpty()) return
@@ -110,6 +124,10 @@ class PeriodicCheck(context: Context, params: WorkerParameters) : CoroutineWorke
             )
         }
     }
+
+    /** Contents of a transaction: account, day, amount and description (case and spaces ignored). */
+    private fun fingerprint(t: RecentTransaction) =
+        "fp|" + t.accountId + "|" + t.date.take(10) + "|" + Math.round(t.amount * 100) + "|" + t.name.uppercase().replace(Regex("\\s+"), " ").trim()
 
     private fun line(t: RecentTransaction) = Fmt.signedMoney(t.amount, t.currency, 2) + " · " + t.name.ifBlank { "Movimento" } + " (" + t.account + ")"
 
@@ -215,6 +233,7 @@ class PeriodicCheck(context: Context, params: WorkerParameters) : CoroutineWorke
         private const val NAME_NOW = "portfolio-check-now"
         const val KEY_LAST_RUN = "check.lastRun"
         private const val KEY_SEEN = "check.seenTx"
+        private const val KEY_FP_READY = "check.seenTxContents"
         private const val KEY_BROKEN = "check.broken"
         private const val KEY_BRIEF_VERSION = "check.briefVersion"
         private const val KEY_VALUE_DAY = "check.valueDay"
