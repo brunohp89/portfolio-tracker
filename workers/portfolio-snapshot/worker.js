@@ -791,7 +791,17 @@ function plaidHealth(p, rf) {
 }
 
 /** Last refresh error worth showing: a TIMEOUT stored by an older version only meant "slow bank". */
-const refreshError = (prev) => (prev && prev.txRefreshError && prev.txRefreshError.code !== "TIMEOUT" ? prev.txRefreshError : null);
+/**
+ * The last on-demand refresh's error, unless a Plaid read of the Item succeeded after it: the link
+ * works again (e.g. after Riconnetti) and an old ITEM_LOGIN_REQUIRED must not keep it marked broken.
+ * [workedAt] is the time of a successful read happening now, if any.
+ */
+const refreshError = (prev, workedAt = 0) => {
+  const e = prev && prev.txRefreshError;
+  if (!e || e.code === "TIMEOUT") return null;
+  const lastOk = Math.max(workedAt, (prev.ok && prev.liveAt) || 0);
+  return lastOk > (prev.txRefreshAt || 0) ? null : e;
+};
 
 /** Asks Plaid to fetch this bank's transactions now (asynchronous: new items show up on a later read). */
 async function plaidTxRefresh(env, item, prev, today) {
@@ -916,7 +926,7 @@ function plaidBuild(item, p) {
   const lastSync = live ? new Date(liveAt).toISOString() : txUpdatedAt || new Date(today).toISOString();
   const rf = p.refreshLate
     ? { at: today, blockedUntil: 0, error: null, requested: true, unconfirmed: true }
-    : p.refresh || { at: (prev && prev.txRefreshAt) || 0, blockedUntil: (prev && prev.txRefreshBlockedUntil) || 0, error: refreshError(prev) };
+    : p.refresh || { at: (prev && prev.txRefreshAt) || 0, blockedUntil: (prev && prev.txRefreshBlockedUntil) || 0, error: refreshError(prev, txOk && balance.data ? today : 0) };
   const health = plaidHealth(p, rf);
   const status = {
     itemId: item.itemId,
