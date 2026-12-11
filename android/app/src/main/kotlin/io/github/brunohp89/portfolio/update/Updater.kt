@@ -33,20 +33,45 @@ object Updater {
     @Serializable
     private data class GhAsset(val name: String = "", val browser_download_url: String = "", val size: Long = 0)
 
-    /** The highest-numbered release (by its android-v<N> tag) when newer than this build, else null. */
+    private const val REPO = "https://github.com/brunohp89/portfolio-tracker"
+    private val noRedirects by lazy { Http.client.newBuilder().followRedirects(false).followSslRedirects(false).build() }
+
+    /**
+     * The newest release when newer than this build, else null. Asks github.com's "latest release"
+     * page, which redirects to the newest tag and has no rate limit; GitHub's public API allows only
+     * 60 calls an hour per IP address, which a mobile network's shared address uses up. The API is
+     * the fallback.
+     */
     suspend fun newer(): Release? = withContext(Dispatchers.IO) {
+        val viaPage = runCatching { latestFromPage() }.getOrNull()
+        val best = viaPage ?: latestFromApi()
+        if (best == null || best.versionCode <= BuildConfig.VERSION_CODE) null else best
+    }
+
+    private fun latestFromPage(): Release? {
+        noRedirects.newCall(Request.Builder().url("$REPO/releases/latest").build()).execute().use { res ->
+            val location = res.header("Location") ?: throw IOException("GitHub ha risposto ${res.code}")
+            val tag = location.substringAfterLast("/tag/", "")
+            val code = TAG.find(tag)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+            // The workflow names every APK portfolio-0.1.<run number>.apk
+            return Release(code, "Portfolio Android 0.1.$code", "$REPO/releases/download/$tag/portfolio-0.1.$code.apk", "$REPO/releases/tag/$tag", 0)
+        }
+    }
+
+    /** The highest-numbered release (by its android-v<N> tag) from GitHub's API. */
+    private fun latestFromApi(): Release? {
         val req = Request.Builder().url(RELEASES).header("Accept", "application/vnd.github+json").build()
         Http.client.newCall(req).execute().use { res ->
+            if (res.code == 403 || res.code == 429) throw IOException("GitHub limita i controlli per ora: riprova tra un'ora")
             if (!res.isSuccessful) throw IOException("GitHub ha risposto ${res.code}")
-            val best = AppJson.decodeFromString<List<GhRelease>>(res.body.string())
+            return AppJson.decodeFromString<List<GhRelease>>(res.body.string())
                 .filter { !it.draft && !it.prerelease }
                 .mapNotNull { r ->
                     val code = TAG.find(r.tag_name)?.groupValues?.get(1)?.toIntOrNull() ?: return@mapNotNull null
                     val apk = r.assets.firstOrNull { it.name.endsWith(".apk") } ?: return@mapNotNull null
                     Release(code, r.name ?: r.tag_name, apk.browser_download_url, r.html_url, apk.size)
                 }
-                .maxByOrNull { it.versionCode } ?: return@withContext null
-            if (best.versionCode <= BuildConfig.VERSION_CODE) null else best
+                .maxByOrNull { it.versionCode }
         }
     }
 
