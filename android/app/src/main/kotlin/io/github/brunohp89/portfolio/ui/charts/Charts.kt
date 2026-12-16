@@ -4,6 +4,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +38,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -100,8 +107,10 @@ private fun ReadOut(text: String?) {
 }
 
 /**
- * Lines over a shared x axis ([keys], ISO dates). Touch and drag to read every series at a day.
- * [yFmt] formats axis labels and the read-out.
+ * Lines over a shared x axis ([keys], ISO dates), interactive: period chips (when [periods]), pinch to
+ * zoom, drag sideways to pan when zoomed in; touch and drag sideways to move a crosshair that reads
+ * every series at that day (dragging up and down scrolls the page). The value axis fits the visible
+ * window. [yFmt] formats axis labels and the read-out.
  */
 @Composable
 fun LineChart(
@@ -111,61 +120,154 @@ fun LineChart(
     yFmt: (Double) -> String = ::compact,
     keyFmt: (String) -> String = { it },
     zeroBased: Boolean = false,
+    periods: Boolean = true,
+    zeroLine: Boolean = false,
 ) {
     val tm = rememberTextMeasurer()
     val style = axisStyle()
     val grid = MaterialTheme.colorScheme.outlineVariant
-    var sel by remember(keys) { mutableStateOf<Int?>(null) }
+    val ink = MaterialTheme.colorScheme.onSurface
     val n = keys.size
-    val all = series.flatMap { it.values.filterNotNull() }
-    if (n < 2 || all.isEmpty()) { Muted("Nessun dato"); return }
-    val ticks = niceTicks(if (zeroBased) min(0.0, all.min()) else all.min(), all.max())
-    val lo = ticks.first(); val hi = ticks.last()
-    ReadOut(sel?.let { i -> keyFmt(keys[i]) + "  " + series.joinToString("  ") { s -> s.name + " " + (s.values.getOrNull(i)?.let(yFmt) ?: "—") } })
-    Canvas(
-        Modifier.fillMaxWidth().height(height)
-            .pointerInput(keys) {
-                val left = 52.dp.toPx()
-                fun idx(x: Float) = (((x - left) / (size.width - left)) * (n - 1)).toInt().coerceIn(0, n - 1)
-                detectDragGestures(onDragStart = { sel = idx(it.x) }, onDragEnd = { }, onDragCancel = { sel = null }) { ch, _ -> sel = idx(ch.position.x) }
+    if (n < 2 || series.all { s -> s.values.all { it == null } }) { Muted("Nessun dato"); return }
+    // Visible window [from, to] as indices; a period chip sets it, pinch and pan move it.
+    var from by remember(keys) { mutableStateOf(0f) }
+    var to by remember(keys) { mutableStateOf((n - 1).toFloat()) }
+    var period by remember(keys) { mutableStateOf("MAX") }
+    var sel by remember(keys) { mutableStateOf<Int?>(null) }
+    fun setPeriod(p: String) {
+        period = p; sel = null
+        val days = mapOf("3M" to 92L, "6M" to 183L, "1A" to 366L, "3A" to 1096L)[p]
+        to = (n - 1).toFloat()
+        from = if (days == null) 0f else {
+            val last = runCatching { java.time.LocalDate.parse(keys.last().take(10)) }.getOrNull()
+            val cut = last?.minusDays(days)?.toString()
+            if (cut == null) 0f else keys.indexOfFirst { it.take(10) >= cut }.coerceAtLeast(0).toFloat()
+        }
+    }
+    if (periods) {
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (p in listOf("3M", "6M", "1A", "3A", "MAX")) {
+                val on = period == p
+                Text(
+                    if (p == "MAX") "Max" else p,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+                        .pointerInput(p) { detectTapGestures { setPeriod(p) } }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
             }
-            .pointerInput(keys) {
-                val left = 52.dp.toPx()
-                detectTapGestures { o -> sel = (((o.x - left) / (size.width - left)) * (n - 1)).toInt().coerceIn(0, n - 1) }
-            },
+        }
+    }
+    val i0 = floor(from).toInt().coerceIn(0, n - 1); val i1 = ceil(to).toInt().coerceIn(i0, n - 1)
+    val visible = series.flatMap { s -> (i0..i1).mapNotNull { s.values.getOrNull(it) } }
+    if (visible.isEmpty()) { Muted("Nessun dato nel periodo"); return }
+    val lo0 = visible.min(); val hi0 = visible.max()
+    val ticks = niceTicks(if (zeroBased && period == "MAX") min(0.0, lo0) else if (zeroLine) min(0.0, lo0) else lo0, if (zeroLine) max(0.0, hi0) else hi0)
+    val lo = ticks.first(); val hi = ticks.last().takeIf { it > lo } ?: (lo + 1)
+    // Read-out: the day and each series in its own colour
+    val readout = sel?.let { i ->
+        androidx.compose.ui.text.buildAnnotatedString {
+            append(keyFmt(keys[i]))
+            for (s in series) {
+                append("   ")
+                withStyle(androidx.compose.ui.text.SpanStyle(color = s.color)) { append("■ ") }
+                append(s.name + " ")
+                withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)) { append(s.values.getOrNull(i)?.let(yFmt) ?: "—") }
+            }
+        }
+    }
+    Box(Modifier.fillMaxWidth().heightIn(min = 18.dp)) {
+        if (readout != null) Text(readout, style = MaterialTheme.typography.bodySmall, color = ink)
+        else Text("Trascina di lato per leggere i valori · pizzica per lo zoom", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val left = with(density) { 52.dp.toPx() }
+    val slop = with(density) { 8.dp.toPx() }
+    Canvas(
+        Modifier.fillMaxWidth().height(height).pointerInput(keys) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val w = size.width - left
+                fun idx(x: Float) = (from + ((x - left) / w).coerceIn(0f, 1f) * (to - from)).let { kotlin.math.round(it).toInt() }.coerceIn(0, n - 1)
+                var mode = 0 // 0 undecided, 1 crosshair, 2 pinch, 3 page scroll
+                var last = down.position
+                do {
+                    val ev = awaitPointerEvent()
+                    val pressed = ev.changes.filter { it.pressed }
+                    if (pressed.size >= 2) {
+                        mode = 2
+                        val zoom = ev.calculateZoom(); val pan = ev.calculatePan(); val c = ev.calculateCentroid()
+                        val span = to - from
+                        val anchor = from + ((c.x - left) / w).coerceIn(0f, 1f) * span
+                        val ns = (span / zoom).coerceIn(10f, (n - 1).toFloat())
+                        var nf = anchor - ((c.x - left) / w).coerceIn(0f, 1f) * ns - pan.x / w * ns
+                        nf = nf.coerceIn(0f, (n - 1) - ns)
+                        from = nf; to = nf + ns; period = ""
+                        ev.changes.forEach { it.consume() }
+                    } else if (pressed.size == 1 && mode != 2) {
+                        val ch = pressed[0]
+                        val d = ch.position - down.position
+                        if (mode == 0 && (abs(d.x) > slop || abs(d.y) > slop)) mode = if (abs(d.x) > abs(d.y)) 1 else 3
+                        if (mode == 1) { sel = idx(ch.position.x); ch.consume() }
+                        last = ch.position
+                    }
+                } while (ev.changes.any { it.pressed })
+                if (mode == 0) sel = if (sel == idx(last.x)) null else idx(last.x)
+            }
+        },
     ) {
-        val left = 52.dp.toPx(); val bottom = 18.dp.toPx(); val top = 6.dp.toPx()
+        val bottom = 18.dp.toPx(); val top = 6.dp.toPx()
         val w = size.width - left; val h = size.height - bottom - top
-        fun x(i: Int) = left + w * i / (n - 1)
+        val span = (to - from).coerceAtLeast(1e-3f)
+        fun x(i: Int) = left + w * (i - from) / span
         fun y(v: Double) = top + h * (1 - ((v - lo) / (hi - lo))).toFloat()
         for (t in ticks) {
-            drawLine(grid, Offset(left, y(t)), Offset(size.width, y(t)), 1f)
+            if (t < lo || t > hi) continue
+            drawLine(if (zeroLine && t == 0.0) ink.copy(alpha = 0.5f) else grid, Offset(left, y(t)), Offset(size.width, y(t)), 1f)
             label(tm, yFmt(t), left - 6.dp.toPx(), y(t), style, alignEnd = true)
         }
-        // Year (or first/last) labels on the x axis.
-        var lastYear = ""
-        val step = max(1, n / 6)
-        for (i in 0 until n) {
-            val yr = keys[i].take(4)
-            if (yr != lastYear && (i == 0 || keys[i - 1].take(4) != yr)) {
-                if (i == 0 || i % step < n / 12 + 1) label(tm, yr, x(i), size.height - bottom / 2, style, center = i != 0)
-                lastYear = yr
+        // Time labels: years over long windows, months over short ones
+        val shortWindow = span < 400
+        var lastLab = ""
+        var lastX = -1e9f
+        for (i in i0..i1) {
+            val k = keys[i]
+            val lab = if (shortWindow) k.take(7) else k.take(4)
+            if (lab != lastLab) {
+                val xx = x(i)
+                if (xx - lastX > 44.dp.toPx() && xx >= left) {
+                    val text = if (shortWindow) runCatching { val m = k.substring(5, 7).toInt(); listOf("gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic")[m - 1] + (if (m == 1) " " + k.take(4).takeLast(2) else "") }.getOrDefault(lab) else lab
+                    label(tm, text, xx, size.height - bottom / 2, style, center = i != i0)
+                    lastX = xx
+                }
+                lastLab = lab
             }
         }
-        for (s in series.asReversed()) {
-            val path = Path()
-            var started = false
-            s.values.forEachIndexed { i, v ->
-                if (v == null) { started = false; return@forEachIndexed }
-                if (!started) { path.moveTo(x(i), y(v)); started = true } else path.lineTo(x(i), y(v))
+        clipRect(left, 0f, size.width, size.height) {
+            for (s in series.asReversed()) {
+                val path = Path()
+                var started = false
+                for (i in i0..i1) {
+                    val v = s.values.getOrNull(i)
+                    if (v == null) { started = false; continue }
+                    if (!started) { path.moveTo(x(i), y(v)); started = true } else path.lineTo(x(i), y(v))
+                }
+                if (s.fill) {
+                    val area = Path().apply { addPath(path); lineTo(x(i1), y(lo)); lineTo(x(i0), y(lo)); close() }
+                    drawPath(area, s.color.copy(alpha = 0.12f))
+                }
+                drawPath(path, s.color, style = Stroke(width = s.width.dp.toPx(), pathEffect = if (s.dashed) PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) else null, cap = StrokeCap.Round))
             }
-            if (s.fill) {
-                val area = Path().apply { addPath(path); lineTo(x(n - 1), y(lo)); lineTo(x(0), y(lo)); close() }
-                drawPath(area, s.color.copy(alpha = 0.12f))
+            sel?.let { i ->
+                drawLine(ink.copy(alpha = 0.6f), Offset(x(i), top), Offset(x(i), top + h), 1.5f)
+                for (s in series) s.values.getOrNull(i)?.let { v ->
+                    drawCircle(s.color, 4.5.dp.toPx(), Offset(x(i), y(v)))
+                    drawCircle(Color.White, 2.dp.toPx(), Offset(x(i), y(v)))
+                }
             }
-            drawPath(path, s.color, style = Stroke(width = s.width.dp.toPx(), pathEffect = if (s.dashed) PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) else null, cap = StrokeCap.Round))
         }
-        sel?.let { i -> drawLine(grid.copy(alpha = 1f), Offset(x(i), top), Offset(x(i), top + h), 1.5f) }
     }
 }
 

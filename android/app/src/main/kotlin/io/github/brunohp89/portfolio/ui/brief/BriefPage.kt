@@ -171,7 +171,7 @@ private fun Block(b: JsonElement, d: JsonObject?, cur: String) {
 private fun runs(r: JsonElement?): AnnotatedString {
     val m = PortfolioThemeExtras.market
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val geo = geoColors()
+    val geo = geoColors() + briefPalette()
     return buildAnnotatedString {
         for (run in r.a()) {
             val text = run.at(0).s() ?: ""
@@ -285,6 +285,15 @@ private fun TRow(cells: List<JsonElement>, widths: List<Dp>, header: Boolean = f
 }
 
 // ---------- world map ----------
+
+/** The brief's own series colours (render.py --s1..--s4, --fee), light and dark, so charts, legends and table swatches agree. */
+@Composable
+internal fun briefPalette(): Map<String, Color> {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val hex = if (dark) mapOf("s1" to "#3987e5", "s2" to "#d95926", "s3" to "#199e70", "s4" to "#a07fe3", "fee" to "#7C8883")
+    else mapOf("s1" to "#2a78d6", "s2" to "#eb6834", "s3" to "#1baf7a", "s4" to "#8a5cd1", "fee" to "#8A948F")
+    return hex.mapValues { Color(android.graphics.Color.parseColor(it.value)) }
+}
 
 @Composable
 private fun geoColors(): Map<String, Color> {

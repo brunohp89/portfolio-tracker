@@ -551,8 +551,9 @@ internal fun BriefChart(key: String, d: JsonObject, cur: String?) {
     val total = d["summary"]["total"].d()
     when (key) {
         "timeline" -> charts["timeline"]?.let { t ->
-            Legend(listOf("Valore del portafoglio" to c.primary, "Contributi netti" to c.onSurfaceVariant))
-            LineChart(t["keys"].sl(), listOf(LineSeries("Valore", t["value"].dl(), c.primary, fill = true), LineSeries("Versati", t["contrib"].dl(), c.onSurfaceVariant, 1.5f, dashed = true)), keyFmt = ::dayLabel, zeroBased = true)
+            val pal = briefPalette()
+            Legend(listOf("Valore del portafoglio" to pal.getValue("s1"), "Contributi netti" to c.onSurfaceVariant))
+            LineChart(t["keys"].sl(), listOf(LineSeries("Valore", t["value"].dl(), pal.getValue("s1"), fill = true), LineSeries("Versati", t["contrib"].dl(), c.onSurfaceVariant, 1.5f, dashed = true)), keyFmt = ::dayLabel, zeroBased = true)
         }
         "dod" -> charts["dod"]?.let { t ->
             var days by rememberSaveable { mutableStateOf((t["default_days"].d()?.toInt() ?: 60).toString()) }
@@ -563,10 +564,23 @@ internal fun BriefChart(key: String, d: JsonObject, cur: String?) {
         }
         "calendar" -> d["calendar"].o()?.let { CalendarGrid(it) }
         "bench" -> charts["bench"]?.let { chart ->
-            val palette = listOf(c.primary, m.warn, c.onSurfaceVariant, m.up)
-            val series = chart["series"].a().mapIndexed { i, s -> LineSeries(s["name"].s() ?: "", s["values"].dl(), palette[i % palette.size], if (i == 0) 2.2f else 1.5f) }
-            Legend(series.map { it.name to it.color })
-            LineChart(chart["keys"].sl(), series, keyFmt = ::dayLabel, zeroBased = true)
+            // Same colours as the brief (account s1, benchmarks s2..s4) and its table swatches
+            val pal = briefPalette()
+            val colors = listOf("s1", "s2", "s3", "s4").map { pal.getValue(it) }
+            val all = chart["series"].a().mapIndexed { i, s -> LineSeries(s["name"].s() ?: "", s["values"].dl(), colors[i % colors.size], if (i == 0) 2.4f else 1.6f) }
+            var mode by rememberSaveable { mutableStateOf("gap") }
+            ChipRow(listOf("gap" to "Conto meno benchmark", "value" to "Valore"), mode, { mode = it })
+            if (mode == "value" || all.size < 2) {
+                Legend(all.map { it.name to it.color })
+                LineChart(chart["keys"].sl(), all, keyFmt = ::dayLabel)
+            } else {
+                // The account's lead over each benchmark, day by day: above zero the account is ahead.
+                val acc = all[0].values
+                val gaps = all.drop(1).map { b -> LineSeries(b.name, acc.indices.map { i -> val a = acc[i]; val v = b.values.getOrNull(i); if (a != null && v != null) a - v else null }, b.color, 1.8f) }
+                Legend(gaps.map { it.name to it.color })
+                Muted("Sopra lo zero il conto è avanti rispetto al benchmark, sotto è indietro (stessi versamenti negli stessi giorni).")
+                LineChart(chart["keys"].sl(), gaps, keyFmt = ::dayLabel, yFmt = { v -> (if (v >= 0) "+" else Fmt.MINUS) + compact(abs(v)) }, zeroLine = true)
+            }
         }
         "waterfall" -> d["waterfall"]?.let { w ->
             val steps = w.a().map { Triple(it.at(0).s() ?: "", it.at(1).d() ?: 0.0, it.at(2).s() == "base") }
@@ -576,8 +590,9 @@ internal fun BriefChart(key: String, d: JsonObject, cur: String?) {
             val keys = chart["keys"].sl()
             val eur = cur == "eur"
             val am = chart[if (eur) "am_eur" else "am"].dl(); val cr = chart[if (eur) "cr_eur" else "cr"].dl()
-            Legend(listOf("Da banca ad Ameriprise" to c.primary, "Crypto investite" to m.warn, "Da Ameriprise a banca" to m.down))
-            StackedBarChart(keys, keys.indices.map { listOf(am[it] ?: 0.0, cr[it] ?: 0.0) }, listOf(c.primary, m.warn), listOf("Broker", "Crypto"),
+            val pal = briefPalette()
+            Legend(listOf("Da banca ad Ameriprise" to pal.getValue("s1"), "Crypto investite" to pal.getValue("s2"), "Da Ameriprise a banca" to m.down))
+            StackedBarChart(keys, keys.indices.map { listOf(am[it] ?: 0.0, cr[it] ?: 0.0) }, listOf(pal.getValue("s1"), pal.getValue("s2")), listOf("Broker", "Crypto"),
                 keyFmt = ::monthLabel, negative = m.down, xLabel = { i, k -> if (k.substring(5, 7) == "01" || i == 0) k.take(4) else null })
         }
         "lots" -> d["lots"].o()?.let { l ->
@@ -592,9 +607,10 @@ internal fun BriefChart(key: String, d: JsonObject, cur: String?) {
         "income" -> charts["income"]?.let { t ->
             val keys = t["keys"].sl()
             val div = t["div"].dl(); val cgd = t["cgd"].dl(); val int = t["int"].dl(); val fees = t["fees"].dl()
-            Legend(listOf("Dividendi" to c.primary, "Distribuzioni di plusvalenze" to m.up, "Interessi" to m.warn, "Commissioni" to m.down))
-            StackedBarChart(keys, keys.indices.map { listOf(div[it] ?: 0.0, cgd[it] ?: 0.0, int[it] ?: 0.0, -(fees[it] ?: 0.0)) }, listOf(c.primary, m.up, m.warn, m.down),
-                listOf("Div", "Distr", "Int", "Comm"), keyFmt = { it.take(4) }, xLabel = { _, k -> k.take(4) }, negative = m.down)
+            val pal = briefPalette()
+            Legend(listOf("Dividendi" to pal.getValue("s1"), "Distribuzioni di plusvalenze" to pal.getValue("s2"), "Interessi" to pal.getValue("s3"), "Commissioni" to pal.getValue("fee")))
+            StackedBarChart(keys, keys.indices.map { listOf(div[it] ?: 0.0, cgd[it] ?: 0.0, int[it] ?: 0.0, -(fees[it] ?: 0.0)) }, listOf(pal.getValue("s1"), pal.getValue("s2"), pal.getValue("s3"), pal.getValue("fee")),
+                listOf("Div", "Distr", "Int", "Comm"), keyFmt = { it.take(4) }, xLabel = { _, k -> k.take(4) }, negative = pal.getValue("fee"))
         }
         "hist" -> charts["hist"]?.let { hist ->
             HistogramChart(hist["counts"].a().map { it.d()?.toInt() ?: 0 }, hist["edges"].dl().map { it ?: 0.0 }, hist["var"].d(), c.primary.copy(alpha = 0.7f), m.down, m.warn)
