@@ -556,11 +556,9 @@ internal fun BriefChart(key: String, d: JsonObject, cur: String?) {
             LineChart(t["keys"].sl(), listOf(LineSeries("Valore", t["value"].dl(), pal.getValue("s1"), fill = true), LineSeries("Versati", t["contrib"].dl(), c.onSurfaceVariant, 1.5f, dashed = true)), keyFmt = ::dayLabel, zeroBased = true)
         }
         "dod" -> charts["dod"]?.let { t ->
-            var days by rememberSaveable { mutableStateOf((t["default_days"].d()?.toInt() ?: 60).toString()) }
-            val keys = t["keys"].sl(); val ret = t["ret"].dl()
-            val k = (days.toIntOrNull() ?: 60).coerceAtMost(keys.size)
-            ChipRow(listOf("20" to "20 g", "60" to "60 g", "120" to "6 mesi", "250" to "1 anno"), days, { days = it })
-            BarChart(keys.takeLast(k), ret.takeLast(k), m.up, m.down, yFmt = { Fmt.pct(it, 1) }, keyFmt = ::dayLabel)
+            // The whole history, opened on the last 3 months; periods, pinch and the crosshair move it
+            BarChart(t["keys"].sl(), t["ret"].dl(), m.up, m.down, yFmt = { Fmt.pct(it, 2) }, keyFmt = ::dayLabel,
+                periods = listOf("1M", "3M", "6M", "1A", "MAX"), initialPeriod = "3M")
         }
         "calendar" -> d["calendar"].o()?.let { CalendarGrid(it) }
         "bench" -> charts["bench"]?.let { chart ->
@@ -592,8 +590,9 @@ internal fun BriefChart(key: String, d: JsonObject, cur: String?) {
             val am = chart[if (eur) "am_eur" else "am"].dl(); val cr = chart[if (eur) "cr_eur" else "cr"].dl()
             val pal = briefPalette()
             Legend(listOf("Da banca ad Ameriprise" to pal.getValue("s1"), "Crypto investite" to pal.getValue("s2"), "Da Ameriprise a banca" to m.down))
-            StackedBarChart(keys, keys.indices.map { listOf(am[it] ?: 0.0, cr[it] ?: 0.0) }, listOf(pal.getValue("s1"), pal.getValue("s2")), listOf("Broker", "Crypto"),
-                keyFmt = ::monthLabel, negative = m.down, xLabel = { i, k -> if (k.substring(5, 7) == "01" || i == 0) k.take(4) else null })
+            StackedBarChart(keys, keys.indices.map { listOf(am[it] ?: 0.0, cr[it] ?: 0.0) }, listOf(pal.getValue("s1"), pal.getValue("s2")), listOf("Ameriprise", "Crypto"),
+                keyFmt = ::monthLabel, negative = m.down, xLabel = { i, k -> if (k.substring(5, 7) == "01" || i == 0) k.take(4) else null },
+                periods = listOf("1A", "3A", "MAX"))
         }
         "lots" -> d["lots"].o()?.let { l ->
             val lots = l["lots"].a()
