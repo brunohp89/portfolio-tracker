@@ -309,6 +309,7 @@ private fun syncText(a: Account?): String {
 
 private fun pendingText(a: Account?): String? {
     val p = a?.pending ?: return null
+    if (p.known && p.check == "included" && p.included != 0.0) return "in sospeso " + Fmt.signedMoney(p.included, a.currency, 2) + " · già nel saldo"
     if (!p.known || p.amount == 0.0) return null
     val mark = when (p.check) {
         "ok" -> " ✓"
@@ -392,7 +393,7 @@ private fun Detail(d: DetailState, currency: String) {
 @Composable
 private fun Legend() {
     Muted("P = Plaid (saldo della banca, in sospeso incluso) · W = sincronizzazione Wallet · M = inserito a mano. " +
-        "Pallino verde = saldo letto in tempo reale. ✓ la banca conferma il sospeso, ? non coincide, ≈ dedotto dal disponibile.")
+        "Pallino verde = saldo letto in tempo reale. ✓ la banca conferma il sospeso, ? non coincide, ≈ dedotto dal disponibile, \"già nel saldo\": la banca l'ha già scalato.")
 }
 
 

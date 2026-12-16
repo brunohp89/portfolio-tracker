@@ -100,6 +100,8 @@ data class Pending(
     val unlisted: Double = 0.0,
     val count: Int = 0,
     val check: String? = null,
+    /** Listed pending that the bank's balance already counts (not added again). */
+    val included: Double = 0.0,
 )
 
 @Serializable

@@ -420,13 +420,21 @@ Pending guards (Worker, per Plaid account):
    available) - posted debt`, which stays right for a card in credit, whose available credit ignores
    the credit balance; until 2026-11-21 it used `-(limit - available)`, which flagged every card in
    credit with "?"; depository: `available`). Outcome per account: `ok` (check mark: the figures
-   agree), `differs` ("?": they disagree), `inferred` (≈: unlisted holds were added), `unverified` (no
-   available balance from the bank). It never changes the balance. An earlier version clamped the
+   agree), `differs` ("?": they disagree), `inferred` (≈: unlisted holds were added), `included`
+   (guard 3), `unverified` (no available balance from the bank). It never changes the balance. An earlier version clamped the
    balance to the bank figure; it was withdrawn on 2026-11-16 because one card issuer's balances via Plaid
    report `available` without pending items, which made a real pending authorization disappear.
    From balances alone, "the bank already counts this pending" and "the bank's available ignores
    pending" look identical.
-3. **Consequence:** a pending item that the bank reverses or finalizes with a different amount stays
+3. **Already counted (checking and savings only, acts, since 2026-12-16):** some banks (Wells Fargo)
+   take pending debits off the balance they give Plaid as `current`, so `current` equals `available`
+   while pending items are listed; adding them again counted a $9,000 pending transfer twice. When
+   `current` and `available` agree and `current` minus the listed pending does not, the balance is
+   `current` and the account reports `included` (the app shows the pending as "già nel saldo").
+   Cards keep guard 2 only, for the issuer reason above. For a checking account, `available` is the
+   figure that subtracts pending debits, so `available` equal to `current` is read as "current
+   already subtracts them".
+4. **Consequence:** a pending item that the bank reverses or finalizes with a different amount stays
    as Plaid lists it until Plaid's next transaction update (typically a few hours).
 
 ### 4.4 Linking a bank with Plaid

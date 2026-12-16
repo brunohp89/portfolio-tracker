@@ -1047,9 +1047,18 @@ function plaidAccount(a, item, pend, pendingKnown, lastDate) {
   } else if (!isLoan && b.available != null) {
     implied = Number(b.available);
   }
-  const balance = computed;
+  // Guard 3 (checking and savings only): some banks (Wells Fargo) already take pending debits off the
+  // balance they give Plaid as "current", so current equals available while pending items are listed.
+  // Subtracting them again counted a pending transfer twice (current 2,440, pending -9,000, shown
+  // -6,560). When current and available agree and current minus the pending does not, the bank's
+  // figure already holds them: the balance is current. Cards keep the rule above (issuers differ).
+  const depository = !isCredit && !isLoan;
+  const alreadyCounted = depository && out && implied != null && isFinite(implied) &&
+    Math.abs(implied - current) < 0.005 && Math.abs(implied - computed) >= 0.005;
+  const balance = alreadyCounted ? round2(current) : computed;
   let check = "unverified";
-  if (implied != null && isFinite(implied)) check = Math.abs(implied - computed) < 0.005 ? "ok" : "differs";
+  if (implied != null && isFinite(implied)) check = Math.abs(implied - balance) < 0.005 ? "ok" : "differs";
+  if (alreadyCounted) check = "included";
   if (unlisted) check = "inferred";
   const acc = {
     id: "plaid:" + a.account_id,
@@ -1066,6 +1075,7 @@ function plaidAccount(a, item, pend, pendingKnown, lastDate) {
       known: pendingKnown,
       amount: round2(balance - posted),
       listed: round2(-out),
+      included: alreadyCounted ? round2(-out) : 0, // listed pending the bank's balance already counts
       unlisted: round2(-unlisted), // inferred from the available credit, not a listed transaction
       count: pend ? pend.count : 0,
       check,
