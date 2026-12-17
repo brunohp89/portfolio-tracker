@@ -132,6 +132,9 @@ fun AccountsScreen(model: AccountsModel, tracker: io.github.brunohp89.portfolio.
     pickLogoFor?.let { row ->
         LogoPicker(row.name, onSearch = model::searchInstitutions, onPick = { id -> model.setLogo(row.id, id); pickLogoFor = null }, onDismiss = { pickLogoFor = null })
     }
+    // Money already in the broker's figures that the bank has not taken yet: counted once everywhere
+    val transit = remember(tst.snapshot, st.recent) { io.github.brunohp89.portfolio.data.InTransit.find(tst.snapshot?.flows, st.recent, java.time.LocalDate.now()) }
+    val transitAdj = io.github.brunohp89.portfolio.data.InTransit.adjustment(transit)
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
@@ -155,12 +158,10 @@ fun AccountsScreen(model: AccountsModel, tracker: io.github.brunohp89.portfolio.
             return@LazyColumn
         }
         item {
-            Summary(w, st)
-            // Money already in the broker's figures that the bank has not taken yet (counted once in Patrimonio)
-            val transit = remember(tst.snapshot, st.recent) { io.github.brunohp89.portfolio.data.InTransit.find(tst.snapshot?.flows, st.recent, java.time.LocalDate.now()) }
+            Summary(w, st, transitAdj)
             for (t in transit) Text(
                 (if (t.amount > 0) "In transito verso Ameriprise " else "In arrivo da Ameriprise ") + Fmt.money(kotlin.math.abs(t.amount), "USD") + " (" + t.date.substring(8, 10) + "/" + t.date.substring(5, 7) + ")" +
-                    (if (t.amount > 0) ": già nel conto Ameriprise, la banca non l'ha ancora addebitato" else ": uscito da Ameriprise, la banca non l'ha ancora accreditato"),
+                    (if (t.amount > 0) ": già nel conto Ameriprise e tolto dal totale; la banca non l'ha ancora addebitato" else ": uscito da Ameriprise e aggiunto al totale; la banca non l'ha ancora accreditato"),
                 style = MaterialTheme.typography.bodySmall, color = pendingColor(), modifier = Modifier.padding(top = 4.dp),
             )
         }
@@ -182,7 +183,7 @@ fun AccountsScreen(model: AccountsModel, tracker: io.github.brunohp89.portfolio.
             }
         }
         val brokerFlows = tst.snapshot?.flows?.get(tst.labels.brokerKey ?: "broker")
-        Monefy.compute(w, brokerFlows)?.let { r -> item(key = "monefy") { MonefyCard(r, tst.labels.broker ?: "broker") } }
+        Monefy.compute(w, brokerFlows, transitAdj)?.let { r -> item(key = "monefy") { MonefyCard(r, tst.labels.broker ?: "broker") } }
         w.credit?.let { c ->
             item {
                 Muted("Utilizzo complessivo delle carte: ${Fmt.money(c.owed)} su ${Fmt.money(c.limit)} (${Fmt.pct((c.utilizationPct ?: 0.0) / 100, 1, signed = false)})")
@@ -202,8 +203,8 @@ fun AccountsScreen(model: AccountsModel, tracker: io.github.brunohp89.portfolio.
 }
 
 @Composable
-private fun Summary(w: WalletResponse, st: AccountsState) {
-    val liq = liquidityUsd(w)
+private fun Summary(w: WalletResponse, st: AccountsState, transitAdj: Double = 0.0) {
+    val liq = liquidityUsd(w)?.let { it - transitAdj }
     val rate = w.fx?.rate
     val pending = w.accounts.mapNotNull { a -> a.pending?.takeIf { it.known && it.amount != 0.0 }?.let { if (a.currency == "USD") it.amount else if (a.currency == "EUR" && rate != null) it.amount * rate else null } }.sum()
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
