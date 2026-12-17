@@ -29,6 +29,8 @@ data class AccountsState(
     val forceNote: String? = null,
     val open: Map<String, DetailState> = emptyMap(),
     val logos: Map<String, io.github.brunohp89.portfolio.data.BankLogo> = emptyMap(),
+    /** Last 14 days of bank transactions, to tell broker transfers still in transit; null until read. */
+    val recent: List<io.github.brunohp89.portfolio.data.RecentTransaction>? = null,
 )
 
 /**
@@ -155,6 +157,7 @@ class AccountsModel(private val scope: CoroutineScope, private val api: WorkerAp
                 _state.update { it.copy(wallet = w, loading = false, fromCache = false, loadedAt = System.currentTimeMillis()) }
                 // Reload what is open, so the detail matches the new balance.
                 _state.value.open.keys.forEach { loadDetail(it) }
+                runCatching { api.recentTransactions(days = 14).transactions }.getOrNull()?.let { r -> _state.update { it.copy(recent = r) } }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 _state.update { it.copy(loading = false, error = e.userMessage()) }

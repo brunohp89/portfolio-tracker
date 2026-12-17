@@ -206,7 +206,10 @@ class PeriodicCheck(context: Context, params: WorkerParameters) : CoroutineWorke
             val prev = q?.prev
             if (prev != null && prev > 0) { dayChange += p.qty * (px - prev); prevValue += p.qty * prev } else prevValue += p.qty * px
         }
-        val liq = runCatching { io.github.brunohp89.portfolio.ui.accounts.liquidityUsd(api.wallet().first) }.getOrNull()
+        val liq0 = runCatching { io.github.brunohp89.portfolio.ui.accounts.liquidityUsd(api.wallet().first) }.getOrNull()
+        // A transfer to the broker the bank has not taken yet would be counted twice
+        val recent = runCatching { api.recentTransactions(days = 14).transactions }.getOrNull()
+        val liq = liq0?.let { it - io.github.brunohp89.portfolio.data.InTransit.adjustment(io.github.brunohp89.portfolio.data.InTransit.find(snap.flows, recent, LocalDate.now())) }
         store.putString(KEY_VALUE_DAY, day)
         val body = listOfNotNull(
             "Oggi " + Fmt.signedMoney(dayChange) + " (" + Fmt.pct(if (prevValue != 0.0) dayChange / prevValue else 0.0) + ")",

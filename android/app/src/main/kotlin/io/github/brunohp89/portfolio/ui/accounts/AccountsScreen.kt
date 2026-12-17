@@ -154,7 +154,16 @@ fun AccountsScreen(model: AccountsModel, tracker: io.github.brunohp89.portfolio.
             }
             return@LazyColumn
         }
-        item { Summary(w, st) }
+        item {
+            Summary(w, st)
+            // Money already in the broker's figures that the bank has not taken yet (counted once in Patrimonio)
+            val transit = remember(tst.snapshot, st.recent) { io.github.brunohp89.portfolio.data.InTransit.find(tst.snapshot?.flows, st.recent, java.time.LocalDate.now()) }
+            for (t in transit) Text(
+                (if (t.amount > 0) "In transito verso Ameriprise " else "In arrivo da Ameriprise ") + Fmt.money(kotlin.math.abs(t.amount), "USD") + " (" + t.date.substring(8, 10) + "/" + t.date.substring(5, 7) + ")" +
+                    (if (t.amount > 0) ": già nel conto Ameriprise, la banca non l'ha ancora addebitato" else ": uscito da Ameriprise, la banca non l'ha ancora accreditato"),
+                style = MaterialTheme.typography.bodySmall, color = pendingColor(), modifier = Modifier.padding(top = 4.dp),
+            )
+        }
         val broken = PeriodicCheck.brokenConnectors(w, Instant.now())
         items(broken.entries.toList(), key = { "warn-" + it.key }) { (key, text) ->
             val (title, body) = text.split('\n', limit = 2).let { it[0] to it.getOrNull(1) }

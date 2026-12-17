@@ -237,7 +237,10 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                 }
                 val liq = acc.wallet?.let { liquidityUsd(it) }
                 if (liq != null && k != null) {
-                    val nw = k.total + liq
+                    // A transfer to the broker the bank has not taken yet is in both: count it once
+                    val transit = remember(snap, acc.recent) { io.github.brunohp89.portfolio.data.InTransit.find(snap.flows, acc.recent, java.time.LocalDate.now()) }
+                    val adj = io.github.brunohp89.portfolio.data.InTransit.adjustment(transit)
+                    val nw = k.total + liq - adj
                     // Net worth stands out: accent color, larger type; its parts follow on the next line.
                     Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Patrimonio", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -249,9 +252,15 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                         style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     // Liquidity = net worth minus the whole portfolio: bank and manual accounts, cards netted.
+                    val cash = liq - adj
                     Text(
-                        "Liquidità ${Fmt.money(liq)}" + (eur?.let { " (≈ " + Fmt.money(liq / it, "EUR") + ")" } ?: "") + " · " + Fmt.pct(if (nw > 0) liq / nw else null, 1, signed = false) + " del patrimonio",
+                        "Liquidità ${Fmt.money(cash)}" + (eur?.let { " (≈ " + Fmt.money(cash / it, "EUR") + ")" } ?: "") + " · " + Fmt.pct(if (nw > 0) cash / nw else null, 1, signed = false) + " del patrimonio",
                         style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (transit.isNotEmpty()) Text(
+                        transit.joinToString(" · ") { t -> (if (t.amount > 0) "Versamento in transito " else "Prelievo in transito ") + Fmt.money(kotlin.math.abs(t.amount)) + " del " + t.date.substring(8, 10) + "/" + t.date.substring(5, 7) } +
+                            (if (adj > 0) ": già nel conto Ameriprise, la banca non l'ha ancora addebitato, contato una volta" else ": uscito da Ameriprise, la banca non l'ha ancora accreditato"),
+                        style = MaterialTheme.typography.bodyMedium, color = io.github.brunohp89.portfolio.ui.accounts.pendingColor(),
                     )
                 }
             }
