@@ -992,9 +992,11 @@ function plaidBuild(item, p) {
     .filter((a) => a.type !== "investment")
     .map((a) => {
       const acc = plaidAccount(a, item, pending.get(a.account_id), txOk, lastPosted.get(a.account_id));
-      const old = !txOk && (p.prevAccounts || []).find((x) => x.id === acc.id);
+      const prevAcc = (p.prevAccounts || []).find((x) => x.id === acc.id);
+      const old = !txOk && prevAcc;
       return {
         ...acc,
+        history: balanceHistory(prevAcc && prevAcc.history, acc.balance, today),
         lastSync,
         txUpdatedAt,
         health,
@@ -1005,6 +1007,20 @@ function plaidBuild(item, p) {
     });
   status.accounts = accounts.length;
   return { status, accounts };
+}
+
+/**
+ * Opening balance of each New York day, the last BALANCE_HISTORY_DAYS days: the first balance seen
+ * that day. It lets the app tell a transfer the bank has applied before Plaid lists the transaction
+ * (the balance moved by exactly that amount). Kept in the shared Plaid cache, so no extra KV write.
+ */
+const BALANCE_HISTORY_DAYS = 15;
+const nyDay = (ms) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
+function balanceHistory(prev, balance, today) {
+  const list = Array.isArray(prev) ? prev.filter((x) => x && typeof x.d === "string" && isFinite(x.b)) : [];
+  const day = nyDay(today);
+  if (!list.length || list[list.length - 1].d < day) list.push({ d: day, b: round2(balance) });
+  return list.slice(-BALANCE_HISTORY_DAYS);
 }
 
 /** Newest PLAID_RECENT_TX transactions, newest first (pending before posted on the same day), plus

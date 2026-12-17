@@ -90,7 +90,12 @@ data class Account(
     val balanceLive: Boolean = false,
     val itemId: String? = null,
     val originalName: String? = null,
+    /** Opening balance of each New York day, last 15 days (Plaid accounts; from the Worker). */
+    val history: List<BalancePoint> = emptyList(),
 )
+
+@Serializable
+data class BalancePoint(val d: String = "", val b: Double = 0.0)
 
 @Serializable
 data class Pending(

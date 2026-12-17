@@ -133,7 +133,10 @@ fun AccountsScreen(model: AccountsModel, tracker: io.github.brunohp89.portfolio.
         LogoPicker(row.name, onSearch = model::searchInstitutions, onPick = { id -> model.setLogo(row.id, id); pickLogoFor = null }, onDismiss = { pickLogoFor = null })
     }
     // Money already in the broker's figures that the bank has not taken yet: counted once everywhere
-    val transit = remember(tst.snapshot, st.recent) { io.github.brunohp89.portfolio.data.InTransit.find(tst.snapshot?.flows, st.recent, java.time.LocalDate.now()) }
+    val dismissed by model.dismissedTransit.collectAsState()
+    val transit = remember(tst.snapshot, st.recent, st.wallet, dismissed) {
+        io.github.brunohp89.portfolio.data.InTransit.find(tst.snapshot?.flows, st.recent, java.time.LocalDate.now(), st.wallet?.accounts, dismissed)
+    }
     val transitAdj = io.github.brunohp89.portfolio.data.InTransit.adjustment(transit)
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -159,11 +162,15 @@ fun AccountsScreen(model: AccountsModel, tracker: io.github.brunohp89.portfolio.
         }
         item {
             Summary(w, st, transitAdj)
-            for (t in transit) Text(
-                (if (t.amount > 0) "In transito verso Ameriprise " else "In arrivo da Ameriprise ") + Fmt.money(kotlin.math.abs(t.amount), "USD") + " (" + t.date.substring(8, 10) + "/" + t.date.substring(5, 7) + ")" +
-                    (if (t.amount > 0) ": già nel conto Ameriprise e tolto dal totale; la banca non l'ha ancora addebitato" else ": uscito da Ameriprise e aggiunto al totale; la banca non l'ha ancora accreditato"),
-                style = MaterialTheme.typography.bodySmall, color = pendingColor(), modifier = Modifier.padding(top = 4.dp),
-            )
+            for (t in transit) Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    (if (t.amount > 0) "In transito verso Ameriprise " else "In arrivo da Ameriprise ") + Fmt.money(kotlin.math.abs(t.amount), "USD") + " (" + t.date.substring(8, 10) + "/" + t.date.substring(5, 7) + ")" +
+                        (if (t.amount > 0) ": già nel conto Ameriprise e tolto dal totale; la banca non l'ha ancora addebitato" else ": uscito da Ameriprise e aggiunto al totale; la banca non l'ha ancora accreditato"),
+                    style = MaterialTheme.typography.bodySmall, color = pendingColor(), modifier = Modifier.weight(1f),
+                )
+                // When the bank has applied it in a way the data does not show (another amount, split in two)
+                TextButton(onClick = { model.dismissTransit(t.key) }) { Text(if (t.amount > 0) "Già addebitato" else "Già accreditato", style = MaterialTheme.typography.labelMedium) }
+            }
         }
         val broken = PeriodicCheck.brokenConnectors(w, Instant.now())
         items(broken.entries.toList(), key = { "warn-" + it.key }) { (key, text) ->

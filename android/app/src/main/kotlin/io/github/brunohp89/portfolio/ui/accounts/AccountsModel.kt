@@ -4,6 +4,7 @@ import io.github.brunohp89.portfolio.app
 import io.github.brunohp89.portfolio.data.AccountTransactions
 import io.github.brunohp89.portfolio.data.AppJson
 import io.github.brunohp89.portfolio.data.Cache
+import kotlinx.serialization.encodeToString
 import io.github.brunohp89.portfolio.data.WalletResponse
 import io.github.brunohp89.portfolio.data.WorkerApi
 import io.github.brunohp89.portfolio.data.userMessage
@@ -43,6 +44,16 @@ class AccountsModel(private val scope: CoroutineScope, private val api: WorkerAp
     val state: StateFlow<AccountsState> = _state.asStateFlow()
     private var loadJob: Job? = null
     private var lastForceAt = 0L
+
+    /** Broker transfers the owner marked as already taken by the bank (InTransit.Item.key). */
+    private val _dismissedTransit = MutableStateFlow(readDismissed(cache))
+    val dismissedTransit: StateFlow<Set<String>> = _dismissedTransit.asStateFlow()
+
+    fun dismissTransit(key: String) {
+        val next = _dismissedTransit.value + key
+        _dismissedTransit.value = next
+        cache.put(DISMISSED_KEY, AppJson.encodeToString(next.toList()))
+    }
 
     init {
         cache.get(CACHE_KEY)?.let { text ->
@@ -212,6 +223,9 @@ class AccountsModel(private val scope: CoroutineScope, private val api: WorkerAp
     }
 
     companion object {
+        const val DISMISSED_KEY = "transit-dismissed"
+        fun readDismissed(cache: Cache): Set<String> =
+            runCatching { AppJson.decodeFromString<List<String>>(cache.get(DISMISSED_KEY) ?: "[]").toSet() }.getOrDefault(emptySet())
         private const val PENDING_ITEM = "plaid.pendingItem"
         private const val CACHE_KEY = "wallet"
         private const val STALE_MS = 10 * 60 * 1000L

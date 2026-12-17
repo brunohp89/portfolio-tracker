@@ -238,7 +238,10 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
                 val liq = acc.wallet?.let { liquidityUsd(it) }
                 if (liq != null && k != null) {
                     // A transfer to the broker the bank has not taken yet is in both: count it once
-                    val transit = remember(snap, acc.recent) { io.github.brunohp89.portfolio.data.InTransit.find(snap.flows, acc.recent, java.time.LocalDate.now()) }
+                    val dismissed by accounts.dismissedTransit.collectAsState()
+                    val transit = remember(snap, acc.recent, acc.wallet, dismissed) {
+                        io.github.brunohp89.portfolio.data.InTransit.find(snap.flows, acc.recent, java.time.LocalDate.now(), acc.wallet?.accounts, dismissed)
+                    }
                     val adj = io.github.brunohp89.portfolio.data.InTransit.adjustment(transit)
                     val nw = k.total + liq - adj
                     // Net worth stands out: accent color, larger type; its parts follow on the next line.
