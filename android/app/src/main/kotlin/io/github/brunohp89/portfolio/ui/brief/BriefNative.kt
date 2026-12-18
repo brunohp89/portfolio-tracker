@@ -564,7 +564,8 @@ internal fun BriefChart(key: String, d: JsonObject, cur: String?) {
         "bench" -> charts["bench"]?.let { chart ->
             // Same colours as the brief (account s1, benchmarks s2..s4) and its table swatches
             val pal = briefPalette()
-            val colors = listOf("s1", "s2", "s3", "s4").map { pal.getValue(it) }
+            // the account s1, then one colour per benchmark (the MSCI World is the fifth series, s5)
+            val colors = listOf("s1", "s2", "s3", "s4", "s5").map { pal.getValue(it) }
             val all = chart["series"].a().mapIndexed { i, s -> LineSeries(s["name"].s() ?: "", s["values"].dl(), colors[i % colors.size], if (i == 0) 2.4f else 1.6f) }
             var mode by rememberSaveable { mutableStateOf("gap") }
             ChipRow(listOf("gap" to "Conto meno benchmark", "value" to "Valore"), mode, { mode = it })
