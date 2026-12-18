@@ -153,7 +153,17 @@ fun SymbolDetail(model: TrackerModel, symbol: String, finnhubKey: String?, onBac
                     Line("Massimo 52 settimane", "$" + Fmt.price(d.high52), null)
                     Line("Minimo 52 settimane", "$" + Fmt.price(d.low52), null)
                     Line("Dal massimo", Fmt.pct(price / d.high52!! - 1, 1), signColor(price / d.high52!! - 1))
-                } else Muted(if (d.loading) "Carico lo storico…" else "Storico non disponibile")
+                }
+                d.ath?.let { ath ->
+                    val top = maxOf(ath, price) // a new high today counts as the high
+                    val months = listOf("gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic")
+                    val whenText = if (price >= ath) "oggi" else d.athDate?.let { s ->
+                        runCatching { months[s.substring(5, 7).toInt() - 1] + " " + s.take(4) + (if (s.length >= 10) " (" + s.substring(8, 10).trimStart('0') + ")" else "") }.getOrDefault(s)
+                    }
+                    Line("Massimo storico" + (d.athSince?.let { " dal $it" } ?: ""), "$" + Fmt.price(top) + (whenText?.let { " · $it" } ?: ""), null)
+                    Line("Dal massimo storico", Fmt.pct(price / top - 1, 1), signColor(price / top - 1))
+                }
+                if (d.high52 == null && d.ath == null) Muted(if (d.loading) "Carico lo storico…" else "Storico non disponibile")
             }
         }
         d.info?.profile?.let { pr ->

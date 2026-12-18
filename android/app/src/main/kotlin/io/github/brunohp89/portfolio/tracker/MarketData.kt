@@ -82,6 +82,24 @@ class MarketData(private val proxyBase: String?, private val disk: DailyStore? =
         return bars to price?.let { Quote(it, prev, t) }
     }
 
+    private val athCache = ConcurrentHashMap<String, Pair<Long, Pair<Double, Long>?>>()
+
+    /**
+     * All-time high of [p] (price, time of its month) from Yahoo's monthly bars over the whole
+     * history (split-adjusted highs, as the prices shown), or null without the proxy or an answer.
+     * Kept for 6 hours.
+     */
+    suspend fun allTimeHigh(p: Position): Pair<Double, Long>? {
+        val now = System.currentTimeMillis()
+        athCache[p.symbol]?.let { (at, v) -> if (now - at < 6 * 3_600_000L) return v }
+        if (!hasProxy) return null
+        val bars = runCatching { yahooChart(yahooSymbol(p), "1mo", 0, 0, range = "max").first }.getOrNull() ?: return null
+        val top = bars.filter { it.h.isFinite() && it.h > 0 }.maxByOrNull { it.h }
+        val v = top?.let { it.h to it.t }
+        athCache[p.symbol] = now to v
+        return v
+    }
+
     /** Coinbase Exchange candles (300 per request), oldest first. */
     suspend fun coinbaseCandles(product: String, gran: Long, start: Long, end: Long): List<Bar> {
         val out = ArrayList<Bar>()

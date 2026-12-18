@@ -136,6 +136,8 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
             delay(1_000)
         }
     }
+    // The list's scroll position, kept while a position's page is open: back returns to the same place.
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     // A position's own page, opened by tapping its row.
     detail?.let { sym ->
         SymbolDetail(model, sym, model.finnhubKey(), onBack = { model.closeDetail(); detail = null })
@@ -170,6 +172,7 @@ fun TrackerScreen(model: TrackerModel, update: UpdateModel, accounts: AccountsMo
 
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {

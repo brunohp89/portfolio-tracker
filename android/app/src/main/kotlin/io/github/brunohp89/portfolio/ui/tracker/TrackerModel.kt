@@ -108,6 +108,10 @@ data class DetailState(
     val periodOpen: Double? = null,
     val high52: Double? = null,
     val low52: Double? = null,
+    /** All-time high and the day (ISO) or month of it; [athSince] set when it only covers the phone's history (from 2015). */
+    val ath: Double? = null,
+    val athDate: String? = null,
+    val athSince: String? = null,
     /** Company, key metrics, analysts, earnings and news from Finnhub; null until loaded or when off. */
     val info: io.github.brunohp89.portfolio.tracker.SymbolInfo? = null,
     val infoLoading: Boolean = false,
@@ -847,6 +851,22 @@ class TrackerModel(private val scope: CoroutineScope, private val api: WorkerApi
                     )
                 }
                 detailPayload()
+                // All-time high: Yahoo's monthly bars over the whole history; without them, the daily
+                // history on the phone (from 2015), said so. Never below the highs already seen.
+                val fromYahoo = market.allTimeHigh(p)
+                val daily = if (iv.intraday) null else raw.maxByOrNull { it.h }?.let { it.h to it.t }
+                val best = listOfNotNull(fromYahoo, daily).maxByOrNull { it.first }
+                if (best != null) {
+                    val day = java.time.Instant.ofEpochSecond(best.second).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                    val monthly = fromYahoo != null && best === fromYahoo
+                    _detail.update {
+                        it.copy(
+                            ath = best.first,
+                            athDate = if (monthly) day.toString().take(7) else day.toString(),
+                            athSince = if (fromYahoo == null) raw.firstOrNull()?.let { b -> java.time.Instant.ofEpochSecond(b.t).atZone(java.time.ZoneOffset.UTC).year.toString() } else null,
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 _detail.update { it.copy(note = "Storico non disponibile: " + e.userMessage()) }
