@@ -24,15 +24,13 @@ import java.util.Locale
 /**
  * "Valore Monefy" as the PWA computes it (loader.js renderMonefy): a plain sum with NO currency
  * conversion. Each account's balance is added in its own currency as a bare number, manual accounts
- * included (those named exactly DCA or HSA count as negative, here only), plus the broker's deposits
+ * included with their own sign, plus the broker's deposits
  * minus withdrawals in dollars (its external flows in the snapshot). The total mixes currencies on
  * purpose, so it has no currency symbol.
  */
 object Monefy {
     data class Line(val name: String, val amount: Double, val currency: String)
     data class Result(val rows: List<Line>, val brokerNet: Double, val total: Double, val inTransit: Double = 0.0)
-
-    private val NEGATIVE = setOf("DCA", "HSA")
 
     /**
      * Null when the wallet or the broker's flows are missing (the PWA hides the section then).
@@ -41,7 +39,7 @@ object Monefy {
      */
     fun compute(w: WalletResponse?, brokerFlows: List<Pair<String, Double>>?, inTransit: Double = 0.0): Result? {
         if (w == null || brokerFlows == null) return null
-        val manual = w.manual.orEmpty().map { Line(it.name, if (it.name in NEGATIVE) -kotlin.math.abs(it.amount) else it.amount, it.currency) }
+        val manual = w.manual.orEmpty().map { Line(it.name, it.amount, it.currency) }
         val collator = Collator.getInstance(Locale.ITALIAN).apply { strength = Collator.SECONDARY }
         val rows = (w.accounts.map { Line(it.name, it.balance, it.currency) } + manual).sortedWith { a, b -> collator.compare(a.name, b.name) }
         val net = brokerFlows.sumOf { it.second }
