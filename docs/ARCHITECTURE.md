@@ -434,7 +434,15 @@ Pending guards (Worker, per Plaid account):
    Cards keep guard 2 only, for the issuer reason above. For a checking account, `available` is the
    figure that subtracts pending debits, so `available` equal to `current` is read as "current
    already subtracts them".
-4. **Consequence:** a pending item that the bank reverses or finalizes with a different amount stays
+4. **Unlisted hold (checking and savings only, acts, since 2026-12-26):** when `available` is below
+   `current` minus the listed pending, the bank holds money for an outgoing item it does not list
+   (Wells Fargo with a Zelle sent on a holiday: current $10,039, available $2,039, nothing pending,
+   while the receiving bank already showed the $8,000, so the total counted it twice). The balance
+   is `available`, the gap is reported as `pending.unlisted` and the check is `inferred` (≈), as for
+   cards. The cost: a deposited check the bank counts in `current` but partly holds off `available`
+   lowers the balance until the hold clears. An `available` above it is ignored (it can include an
+   overdraft line).
+5. **Consequence:** a pending item that the bank reverses or finalizes with a different amount stays
    as Plaid lists it until Plaid's next transaction update (typically a few hours).
 
 ### 4.4 Linking a bank with Plaid

@@ -502,7 +502,9 @@ function renderWallet() {
           ok: 'Verificati con il saldo disponibile della banca.',
           differs: `Il valore della banca che dovrebbe includere i pending è ${fmtMoney(pd.bankImplied, a.currency)}, diverso da questo saldo: la banca può non includere i pending nel disponibile, oppure ci sono somme bloccate o pending non ancora nell'elenco di Plaid. I pending elencati restano conteggiati.`,
           unverified: 'La banca non fornisce il saldo disponibile: pending non verificabili.',
-          inferred: `Include ${fmtMoney(pd.unlisted, a.currency)} di trattenute che la banca conta nel credito disponibile ma Plaid non elenca come movimenti (ricavate da limite − disponibile).`,
+          inferred: a.type === 'CreditCard'
+            ? `Include ${fmtMoney(pd.unlisted, a.currency)} di trattenute che la banca conta nel credito disponibile ma Plaid non elenca come movimenti (ricavate da limite − disponibile).`
+            : `Include ${fmtMoney(pd.unlisted, a.currency)} che la banca ha già tolto dal disponibile ma Plaid non elenca come movimenti (ricavati da contabile − disponibile): il saldo è il disponibile.`,
         }[pd.check] || '';
         bal.title = `Contabilizzato ${fmtMoney(a.postedBalance, a.currency)}, ${pd.count} movimenti in sospeso elencati. ${why}`;
         bal.append(p);

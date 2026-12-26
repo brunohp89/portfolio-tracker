@@ -1071,7 +1071,17 @@ function plaidAccount(a, item, pend, pendingKnown, lastDate) {
   const depository = !isCredit && !isLoan;
   const alreadyCounted = depository && out && implied != null && isFinite(implied) &&
     Math.abs(implied - current) < 0.005 && Math.abs(implied - computed) >= 0.005;
-  const balance = alreadyCounted ? round2(current) : computed;
+  // Guard 4 (checking and savings only): an available balance below what current minus the listed
+  // pending gives is money the bank already holds for an outgoing item it does not list (Wells Fargo
+  // does this with a Zelle sent on a holiday: available 2,039, current 10,039, no pending listed,
+  // while the receiving bank already shows the 8,000). The balance is the available one and the gap
+  // is reported as unlisted pending, as for cards. An available balance above it is not used: it can
+  // include an overdraft line.
+  if (depository && !alreadyCounted && implied != null && isFinite(implied)) {
+    const gap = round2(computed - implied);
+    if (gap >= 0.01) unlisted = gap;
+  }
+  const balance = alreadyCounted ? round2(current) : depository && unlisted ? round2(computed - unlisted) : computed;
   let check = "unverified";
   if (implied != null && isFinite(implied)) check = Math.abs(implied - balance) < 0.005 ? "ok" : "differs";
   if (alreadyCounted) check = "included";
